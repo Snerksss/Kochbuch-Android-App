@@ -10,6 +10,8 @@ import com.snerksss.kochbuch.data.IngredientDto
 import com.snerksss.kochbuch.data.LabelDto
 import com.snerksss.kochbuch.data.UserDto
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 class AppState(
@@ -47,8 +49,19 @@ class AppState(
         authLoading = true
         try {
             if (api.store.accessToken != null) {
-                user = api.me()
-                loadHouseholdsAndCatalog()
+                coroutineScope {
+                    val userDeferred = async { api.me() }
+                    val householdsDeferred = async { api.listHouseholds() }
+                    user = userDeferred.await()
+                    applyHouseholds(householdsDeferred.await())
+                }
+                // Load catalog in background so RecipesScreen opens immediately
+                scope.launch {
+                    try {
+                        refreshCatalog()
+                    } catch (_: Exception) {
+                    }
+                }
             }
         } catch (_: Exception) {
             api.store.clearAuth()
@@ -58,21 +71,32 @@ class AppState(
         }
     }
 
-    suspend fun loadHouseholdsAndCatalog() {
-        val list = api.listHouseholds()
+    private fun applyHouseholds(list: List<HouseholdDto>) {
         households = list
         val chosen = list.find { it.id == api.store.activeHouseholdId } ?: list.firstOrNull()
         if (chosen != null) {
             api.store.activeHouseholdId = chosen.id
             activeHouseholdId = chosen.id
-            refreshCatalog()
         }
     }
 
-    suspend fun refreshCatalog() {
-        labels = api.listLabels()
-        ingredients = api.listIngredients()
-        equipment = api.listEquipment()
+    suspend fun loadHouseholdsAndCatalog() {
+        applyHouseholds(api.listHouseholds())
+        scope.launch {
+            try {
+                refreshCatalog()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    suspend fun refreshCatalog() = coroutineScope {
+        val lbls = async { api.listLabels() }
+        val ings = async { api.listIngredients() }
+        val eqs = async { api.listEquipment() }
+        labels = lbls.await()
+        ingredients = ings.await()
+        equipment = eqs.await()
     }
 
     suspend fun login(email: String, password: String) {

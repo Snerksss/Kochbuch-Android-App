@@ -39,7 +39,7 @@ class SessionStore(context: Context) {
     }
 
     companion object {
-        const val DEFAULT_SERVER_URL = "http://192.168.8.152:8080"
+        const val DEFAULT_SERVER_URL = "https://api.kochbuch.lenaundsimon.de"
         private const val KEY_SERVER_URL = "server_url"
         private const val KEY_ACCESS_TOKEN = "access_token"
         private const val KEY_REFRESH_TOKEN = "refresh_token"
