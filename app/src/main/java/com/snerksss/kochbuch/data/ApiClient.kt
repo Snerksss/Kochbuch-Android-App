@@ -10,7 +10,13 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.Call
 import okhttp3.Dns
@@ -29,6 +35,22 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
+
+internal fun parseApiErrorDetail(json: Json, respText: String): String? {
+    if (respText.isBlank()) return null
+    return try {
+        val detail = json.parseToJsonElement(respText).jsonObject["detail"] ?: return null
+        when (detail) {
+            is JsonPrimitive -> detail.contentOrNull?.takeIf { it.isNotBlank() }
+            is JsonArray -> detail.mapNotNull { el ->
+                (el as? JsonObject)?.get("msg")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            }.joinToString(", ").takeIf { it.isNotBlank() }
+            else -> null
+        }
+    } catch (_: Exception) {
+        null
+    }
+}
 
 class ApiException(val statusCode: Int, override val message: String) : Exception(message)
 
@@ -167,11 +189,7 @@ class ApiClient(
         }
 
         if (code !in 200..299) {
-            val detail = try {
-                json.decodeFromString(ApiErrorBody.serializer(), respText).detail
-            } catch (_: Exception) {
-                null
-            }
+            val detail = parseApiErrorDetail(json, respText)
             throw ApiException(code, detail ?: "Fehler ($code)")
         }
 
@@ -189,7 +207,17 @@ class ApiClient(
         return res
     }
 
+    suspend fun validateRegistrationKey(registrationKey: String): ValidateRegistrationKeyResponse {
+        val body = json.encodeToString(
+            ValidateRegistrationKeyRequest.serializer(),
+            ValidateRegistrationKeyRequest(registrationKey)
+        )
+        val text = executeRaw("POST", apiUrl("/auth/register/validate-key"), body, retryOn401 = false)
+        return json.decodeFromString(ValidateRegistrationKeyResponse.serializer(), text)
+    }
+
     suspend fun register(
+        registrationToken: String,
         email: String,
         password: String,
         displayName: String,
@@ -197,13 +225,23 @@ class ApiClient(
     ): TokenResponse {
         val body = json.encodeToString(
             RegisterRequest.serializer(),
-            RegisterRequest(email, password, displayName, householdName?.ifBlank { null })
+            RegisterRequest(registrationToken, email, password, displayName, householdName?.ifBlank { null })
         )
         val text = executeRaw("POST", apiUrl("/auth/register"), body, retryOn401 = false)
         val res = json.decodeFromString(TokenResponse.serializer(), text)
         store.accessToken = res.accessToken
         store.refreshToken = res.refreshToken
         return res
+    }
+
+    suspend fun getRegistrationKey(): RegistrationKeyInfo {
+        val text = executeRaw("GET", apiUrl("/auth/registration-key"))
+        return json.decodeFromString(RegistrationKeyInfo.serializer(), text)
+    }
+
+    suspend fun regenerateRegistrationKey(): RegistrationKeyInfo {
+        val text = executeRaw("POST", apiUrl("/auth/registration-key/regenerate"))
+        return json.decodeFromString(RegistrationKeyInfo.serializer(), text)
     }
 
     suspend fun me(): UserDto {
@@ -495,11 +533,7 @@ class ApiClient(
                 return doImport(false)
             }
             if (code !in 200..299) {
-                val detail = try {
-                    json.decodeFromString(ApiErrorBody.serializer(), text).detail
-                } catch (_: Exception) {
-                    null
-                }
+                val detail = parseApiErrorDetail(json, text)
                 throw ApiException(code, detail ?: "Bulk-Import fehlgeschlagen ($code)")
             }
             return json.decodeFromString(ImportResultDto.serializer(), text)

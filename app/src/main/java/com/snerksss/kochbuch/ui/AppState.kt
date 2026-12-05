@@ -105,8 +105,14 @@ class AppState(
         loadHouseholdsAndCatalog()
     }
 
-    suspend fun register(email: String, password: String, displayName: String, householdName: String?) {
-        val res = api.register(email, password, displayName, householdName)
+    suspend fun register(
+        registrationToken: String,
+        email: String,
+        password: String,
+        displayName: String,
+        householdName: String?
+    ) {
+        val res = api.register(registrationToken, email, password, displayName, householdName)
         user = res.user
         loadHouseholdsAndCatalog()
     }

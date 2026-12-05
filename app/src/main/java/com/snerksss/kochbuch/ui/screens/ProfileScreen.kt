@@ -1,5 +1,9 @@
 package com.snerksss.kochbuch.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,7 +25,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
@@ -36,7 +44,9 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,11 +56,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil3.compose.AsyncImage
+import com.snerksss.kochbuch.data.RegistrationKeyInfo
 import com.snerksss.kochbuch.ui.AppState
+import com.snerksss.kochbuch.ui.components.ConfirmDialog
 import com.snerksss.kochbuch.ui.components.PhotoPickerSheet
 import kotlinx.coroutines.launch
 
@@ -61,6 +78,8 @@ fun ProfileScreen(
     onBack: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val user = appState.user
 
     var displayName by remember(user) { mutableStateOf(user?.displayName ?: "") }
@@ -69,6 +88,13 @@ fun ProfileScreen(
     var avatarId by remember(user) { mutableStateOf(user?.avatarImageId) }
     var uploadingAvatar by remember { mutableStateOf(false) }
     var showPhotoPicker by remember { mutableStateOf(false) }
+
+    var registrationKeyInfo by remember { mutableStateOf<RegistrationKeyInfo?>(null) }
+    var keyLoading by remember { mutableStateOf(false) }
+    var keyError by remember { mutableStateOf<String?>(null) }
+    var regeneratingKey by remember { mutableStateOf(false) }
+    var showRegenerateConfirm by remember { mutableStateOf(false) }
+    var isRefreshing by remember { mutableStateOf(false) }
 
     var currentPw by remember { mutableStateOf("") }
     var newPw by remember { mutableStateOf("") }
@@ -81,6 +107,31 @@ fun ProfileScreen(
     var error by remember { mutableStateOf<String?>(null) }
 
     val emailChanged = email.trim().lowercase() != (user?.email ?: "").lowercase()
+
+    suspend fun loadRegistrationKey() {
+        if (keyLoading) return
+        keyLoading = true
+        keyError = null
+        try {
+            registrationKeyInfo = appState.api.getRegistrationKey()
+        } catch (e: Exception) {
+            keyError = e.message ?: "Einmal-Key konnte nicht geladen werden"
+        } finally {
+            keyLoading = false
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                scope.launch { loadRegistrationKey() }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -99,16 +150,33 @@ fun ProfileScreen(
             )
         }
     ) { padding ->
-        Column(
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = {
+                scope.launch {
+                    isRefreshing = true
+                    try {
+                        loadRegistrationKey()
+                        appState.refreshUser()
+                    } catch (_: Exception) {
+                    } finally {
+                        isRefreshing = false
+                    }
+                }
+            },
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
                 .consumeWindowInsets(padding)
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .imePadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
             feedback?.let { msg ->
                 Surface(
                     color = MaterialTheme.colorScheme.primaryContainer,
@@ -246,6 +314,150 @@ fun ProfileScreen(
                 }
             }
 
+            // One-time Registration Key Card
+            Card(shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.VpnKey,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "Einmal-Key zur Registrierung",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        "1× gültig – wird nach Nutzung automatisch erneuert",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    val info = registrationKeyInfo
+                    when {
+                        keyLoading && info == null -> {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    "Lade Einmal-Key…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        keyError != null && info == null -> {
+                            Text(
+                                text = keyError!!,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            OutlinedButton(
+                                onClick = { scope.launch { loadRegistrationKey() } },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Erneut laden")
+                            }
+                        }
+                        info != null -> {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = info.registrationKey,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.Bold,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                        Text(
+                                            text = "Bereits eingeladen: ${info.usedCount}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            cm.setPrimaryClip(ClipData.newPlainText("Einmal-Key", info.registrationKey))
+                                            feedback = "Einmal-Key kopiert!"
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.ContentCopy,
+                                            contentDescription = "Kopieren",
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(
+                                                    Intent.EXTRA_TEXT,
+                                                    "Mein Einmal-Key für die Küchenbuch-App: ${info.registrationKey}"
+                                                )
+                                            }
+                                            context.startActivity(
+                                                Intent.createChooser(shareIntent, "Einmal-Key teilen")
+                                            )
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Share,
+                                            contentDescription = "Teilen",
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                    }
+                                }
+                            }
+
+                            keyError?.let { err ->
+                                Text(
+                                    text = err,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = { showRegenerateConfirm = true },
+                                enabled = !regeneratingKey,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                if (regeneratingKey) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Text("Neuen Key generieren")
+                            }
+                        }
+                    }
+                }
+            }
+
             // Password Change Card
             Card(shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -326,7 +538,35 @@ fun ProfileScreen(
             }
 
             Spacer(Modifier.height(16.dp))
+            }
         }
+    }
+
+    if (showRegenerateConfirm) {
+        ConfirmDialog(
+            title = "Neuen Einmal-Key generieren?",
+            description = "Dein aktueller Einmal-Key wird sofort ungültig. Falls du ihn bereits weitergegeben hast, kann er danach nicht mehr verwendet werden.",
+            confirmLabel = "Neu generieren",
+            isDanger = false,
+            loading = regeneratingKey,
+            onConfirm = {
+                scope.launch {
+                    regeneratingKey = true
+                    keyError = null
+                    feedback = null
+                    try {
+                        registrationKeyInfo = appState.api.regenerateRegistrationKey()
+                        feedback = "Neuer Einmal-Key generiert!"
+                    } catch (e: Exception) {
+                        keyError = e.message ?: "Fehler beim Generieren"
+                    } finally {
+                        regeneratingKey = false
+                        showRegenerateConfirm = false
+                    }
+                }
+            },
+            onDismiss = { showRegenerateConfirm = false }
+        )
     }
 
     if (showPhotoPicker) {

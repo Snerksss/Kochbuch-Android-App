@@ -21,7 +21,26 @@ data class TokenResponse(
 )
 
 @Serializable
+data class ValidateRegistrationKeyRequest(
+    @SerialName("registration_key") val registrationKey: String
+)
+
+@Serializable
+data class ValidateRegistrationKeyResponse(
+    @SerialName("registration_token") val registrationToken: String,
+    @SerialName("expires_at") val expiresAt: String
+)
+
+@Serializable
+data class RegistrationKeyInfo(
+    @SerialName("registration_key") val registrationKey: String,
+    @SerialName("created_at") val createdAt: String,
+    @SerialName("used_count") val usedCount: Int
+)
+
+@Serializable
 data class RegisterRequest(
+    @SerialName("registration_token") val registrationToken: String,
     val email: String,
     val password: String,
     @SerialName("display_name") val displayName: String,
