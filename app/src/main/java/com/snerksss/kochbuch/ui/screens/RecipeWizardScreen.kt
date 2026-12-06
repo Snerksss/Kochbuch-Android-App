@@ -1,5 +1,6 @@
 package com.snerksss.kochbuch.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -55,7 +57,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -75,16 +76,24 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import com.snerksss.kochbuch.data.IngredientDto
 import com.snerksss.kochbuch.data.RecipeIngredientInputDto
 import com.snerksss.kochbuch.data.RecipePayloadDto
 import com.snerksss.kochbuch.data.RecipeStepIngredientDto
 import com.snerksss.kochbuch.data.RecipeStepIngredientInputDto
 import com.snerksss.kochbuch.data.RecipeStepInputDto
 import com.snerksss.kochbuch.ui.AppState
+import com.snerksss.kochbuch.ui.components.CatalogMultiSelectDialog
+import com.snerksss.kochbuch.ui.components.CompactTopBar
+import com.snerksss.kochbuch.ui.components.IngredientBrowserDialog
+import com.snerksss.kochbuch.ui.components.NewIngredientSheet
 import com.snerksss.kochbuch.ui.components.PhotoPickerSheet
 import com.snerksss.kochbuch.ui.components.StepTextView
 import com.snerksss.kochbuch.util.formatAmount
+import com.snerksss.kochbuch.util.groupByGroupName
 import com.snerksss.kochbuch.util.parseHexColor
+import com.snerksss.kochbuch.util.searchAndSortCatalog
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.UUID
 import kotlin.math.max
@@ -96,7 +105,8 @@ private data class WizIng(
     val name: String,
     val amount: Double,
     val unit: String,
-    val note: String
+    val note: String,
+    val groupName: String = ""
 )
 
 private data class WizStepIng(
@@ -112,6 +122,7 @@ private data class WizStep(
     val title: String = "",
     val instruction: String = "",
     val durationMinutes: String = "",
+    val groupName: String = "",
     val stepIngredients: List<WizStepIng> = emptyList(),
     val imageIds: List<String> = emptyList()
 )
@@ -147,14 +158,30 @@ fun RecipeWizardScreen(
     var selectedEquipmentIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var newLabelName by remember { mutableStateOf("") }
     var newEquipmentName by remember { mutableStateOf("") }
+    var showLabelBrowser by remember { mutableStateOf(false) }
+    var showEquipmentBrowser by remember { mutableStateOf(false) }
 
     // Step 1: Zutaten
     var ingredients by remember { mutableStateOf<List<WizIng>>(emptyList()) }
     var ingQuery by remember { mutableStateOf("") }
+    var debouncedIngQuery by remember { mutableStateOf("") }
     var selectedCatalogIngId by remember { mutableStateOf<String?>(null) }
     var ingAmount by remember { mutableStateOf("100") }
     var ingUnit by remember { mutableStateOf("g") }
     var ingNote by remember { mutableStateOf("") }
+    var ingGroupName by remember { mutableStateOf("") }
+    var showNewIngSheet by remember { mutableStateOf(false) }
+    var showIngBrowser by remember { mutableStateOf(false) }
+    var newIngAddAfterCreate by remember { mutableStateOf(false) }
+
+    LaunchedEffect(ingQuery) {
+        if (ingQuery.isBlank()) {
+            debouncedIngQuery = ""
+        } else {
+            delay(200)
+            debouncedIngQuery = ingQuery
+        }
+    }
 
     // Step 2: Schritte
     var steps by remember { mutableStateOf(listOf(WizStep(id = UUID.randomUUID().toString()))) }
@@ -186,7 +213,15 @@ fun RecipeWizardScreen(
                 selectedLabelIds = r.labels.map { it.id }
                 selectedEquipmentIds = r.equipment.map { it.id }
                 ingredients = r.ingredients.map {
-                    WizIng(it.id, it.ingredientId, it.ingredientName, it.amount, it.unit, it.note ?: "")
+                    WizIng(
+                        clientId = it.id,
+                        ingredientId = it.ingredientId,
+                        name = it.ingredientName,
+                        amount = it.amount,
+                        unit = it.unit,
+                        note = it.note ?: "",
+                        groupName = it.groupName ?: ""
+                    )
                 }
                 if (r.steps.isNotEmpty()) {
                     steps = r.steps.map { s ->
@@ -195,6 +230,7 @@ fun RecipeWizardScreen(
                             title = s.title ?: "",
                             instruction = s.instruction,
                             durationMinutes = s.durationMinutes?.toString() ?: "",
+                            groupName = s.groupName ?: "",
                             stepIngredients = s.stepIngredients.map { si ->
                                 WizStepIng(
                                     id = si.id,
@@ -251,6 +287,7 @@ fun RecipeWizardScreen(
                     amount = ing.amount,
                     unit = ing.unit,
                     note = ing.note.ifBlank { null },
+                    groupName = ing.groupName.trim().ifBlank { null },
                     sortOrder = idx
                 )
             },
@@ -263,6 +300,7 @@ fun RecipeWizardScreen(
                         instruction = st.instruction,
                         durationMinutes = st.durationMinutes.toIntOrNull(),
                         durationType = "active",
+                        groupName = st.groupName.trim().ifBlank { null },
                         stepIngredients = st.stepIngredients.map { si ->
                             RecipeStepIngredientInputDto(
                                 recipeIngredientRef = si.recipeIngClientId,
@@ -295,6 +333,8 @@ fun RecipeWizardScreen(
                     appState.api.createRecipe(payload)
                 }
                 recipeId = saved.id
+                appState.invalidateRecipeCaches()
+                appState.putCachedRecipeDetail(saved)
                 if (status == "draft") {
                     feedback = "Entwurf gespeichert!"
                 } else {
@@ -310,16 +350,22 @@ fun RecipeWizardScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text(if (editRecipeId != null) "Rezept bearbeiten" else "Neues Rezept") },
+            CompactTopBar(
+                title = {
+                    Text(
+                        if (editRecipeId != null) "Rezept bearbeiten" else "Neues Rezept",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Zurück")
+                    IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Zurück", modifier = Modifier.size(20.dp))
                     }
                 },
                 actions = {
                     TextButton(onClick = { save("draft") }, enabled = !saving) {
-                        Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Entwurf")
                     }
@@ -402,7 +448,7 @@ fun RecipeWizardScreen(
                         if (coverImageId != null) {
                             Box(modifier = Modifier.fillMaxWidth().height(180.dp)) {
                                 AsyncImage(
-                                    model = appState.api.imageUrl(coverImageId!!, "medium"),
+                                    model = appState.api.imageRequest(coverImageId!!, "medium"),
                                     imageLoader = appState.api.imageLoader,
                                     contentDescription = "Titelbild",
                                     contentScale = ContentScale.Crop,
@@ -500,8 +546,17 @@ fun RecipeWizardScreen(
 
                         // Labels
                         Text("Labels", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        val sortedLabels = remember(appState.labels) {
+                            appState.labels.sortedBy { it.name.lowercase() }
+                        }
+                        val displayedLabels = if (sortedLabels.size <= 12) {
+                            sortedLabels
+                        } else {
+                            sortedLabels.filter { it.id in selectedLabelIds } +
+                                sortedLabels.filterNot { it.id in selectedLabelIds }.take(8)
+                        }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            appState.labels.forEach { lbl ->
+                            displayedLabels.forEach { lbl ->
                                 val active = selectedLabelIds.contains(lbl.id)
                                 FilterChip(
                                     selected = active,
@@ -514,6 +569,16 @@ fun RecipeWizardScreen(
                                         selectedLabelColor = Color.White
                                     )
                                 )
+                            }
+                        }
+                        if (sortedLabels.size > 12) {
+                            OutlinedButton(
+                                onClick = { showLabelBrowser = true },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Alle ${sortedLabels.size} Labels durchsuchen…")
                             }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -543,8 +608,17 @@ fun RecipeWizardScreen(
 
                         // Equipment
                         Text("Geräte", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                        val sortedEquipment = remember(appState.equipment) {
+                            appState.equipment.sortedBy { it.name.lowercase() }
+                        }
+                        val displayedEquipment = if (sortedEquipment.size <= 12) {
+                            sortedEquipment
+                        } else {
+                            sortedEquipment.filter { it.id in selectedEquipmentIds } +
+                                sortedEquipment.filterNot { it.id in selectedEquipmentIds }.take(8)
+                        }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            appState.equipment.forEach { eq ->
+                            displayedEquipment.forEach { eq ->
                                 val active = selectedEquipmentIds.contains(eq.id)
                                 FilterChip(
                                     selected = active,
@@ -553,6 +627,16 @@ fun RecipeWizardScreen(
                                     },
                                     label = { Text(eq.name) }
                                 )
+                            }
+                        }
+                        if (sortedEquipment.size > 12) {
+                            OutlinedButton(
+                                onClick = { showEquipmentBrowser = true },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Alle ${sortedEquipment.size} Geräte durchsuchen…")
                             }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -583,7 +667,30 @@ fun RecipeWizardScreen(
 
                     // ==================== TAB 1: ZUTATEN ==================== //
                     1 -> {
-                        Card(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+                        val existingIngGroups = ingredients.mapNotNull { it.groupName.trim().ifBlank { null } }.distinct()
+
+                        fun appendIngredient(ingDto: IngredientDto, amt: Double) {
+                            ingredients = ingredients + WizIng(
+                                clientId = UUID.randomUUID().toString(),
+                                ingredientId = ingDto.id,
+                                name = ingDto.name,
+                                amount = amt,
+                                unit = ingUnit.trim().ifBlank { "g" },
+                                note = ingNote.trim(),
+                                groupName = ingGroupName.trim()
+                            )
+                            ingQuery = ""
+                            debouncedIngQuery = ""
+                            selectedCatalogIngId = null
+                            ingAmount = "100"
+                            ingNote = ""
+                        }
+
+                        Card(
+                            shape = RoundedCornerShape(18.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
                             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text("Zutat hinzufügen", fontWeight = FontWeight.Bold)
                                 OutlinedTextField(
@@ -594,26 +701,53 @@ fun RecipeWizardScreen(
                                     },
                                     label = { Text("Zutat (z. B. Mehl, Eier...)") },
                                     singleLine = true,
+                                    trailingIcon = {
+                                        IconButton(onClick = { showIngBrowser = true }) {
+                                            Icon(Icons.Default.Search, contentDescription = "Katalog durchsuchen")
+                                        }
+                                    },
                                     modifier = Modifier.fillMaxWidth()
                                 )
 
-                                // Autocomplete suggestions
-                                if (ingQuery.isNotBlank() && selectedCatalogIngId == null) {
-                                    val matches = appState.ingredients.filter {
-                                        it.name.contains(ingQuery.trim(), ignoreCase = true)
-                                    }.take(5)
+                                // Autocomplete suggestions (debounced + prefix-ranked across 560+ catalog items)
+                                val trimmedQuery = debouncedIngQuery.trim()
+                                val hasExactMatch = trimmedQuery.isNotEmpty() && appState.ingredients.any {
+                                    it.name.equals(trimmedQuery, ignoreCase = true)
+                                }
+                                if (trimmedQuery.isNotEmpty() && selectedCatalogIngId == null) {
+                                    val matches = remember(trimmedQuery, appState.ingredients) {
+                                        searchAndSortCatalog(appState.ingredients, trimmedQuery) { it.name }.take(8)
+                                    }
                                     if (matches.isNotEmpty()) {
                                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             matches.forEach { m ->
+                                                val catLabel = appState.categoryLabelFor(m.category)
                                                 FilterChip(
                                                     selected = false,
                                                     onClick = {
                                                         ingQuery = m.name
                                                         selectedCatalogIngId = m.id
                                                     },
-                                                    label = { Text(m.name) }
+                                                    label = { Text("${m.name} · $catLabel", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                                                 )
                                             }
+                                        }
+                                    }
+                                    if (!hasExactMatch) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                newIngAddAfterCreate = false
+                                                showNewIngSheet = true
+                                            },
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                "+ „$trimmedQuery“ als neue Zutat mit Kategorie anlegen…",
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         }
                                     }
                                 }
@@ -644,6 +778,34 @@ fun RecipeWizardScreen(
                                     modifier = Modifier.fillMaxWidth()
                                 )
 
+                                OutlinedTextField(
+                                    value = ingGroupName,
+                                    onValueChange = { if (it.length <= 120) ingGroupName = it },
+                                    label = { Text("Gruppe / Komponente (optional, z. B. Für den Teig)") },
+                                    singleLine = true,
+                                    trailingIcon = {
+                                        if (ingGroupName.isNotEmpty()) {
+                                            IconButton(onClick = { ingGroupName = "" }) {
+                                                Icon(Icons.Default.Close, contentDescription = "Gruppe leeren")
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                if (existingIngGroups.isNotEmpty()) {
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        existingIngGroups.forEach { grp ->
+                                            FilterChip(
+                                                selected = ingGroupName.trim() == grp,
+                                                onClick = {
+                                                    ingGroupName = if (ingGroupName.trim() == grp) "" else grp
+                                                },
+                                                label = { Text(grp) }
+                                            )
+                                        }
+                                    }
+                                }
+
                                 Button(
                                     onClick = {
                                         val amt = ingAmount.replace(",", ".").toDoubleOrNull()
@@ -651,44 +813,22 @@ fun RecipeWizardScreen(
                                             error = "Bitte gültige Menge > 0 eingeben."
                                             return@Button
                                         }
-                                        if (ingQuery.isBlank()) {
+                                        val targetName = ingQuery.trim()
+                                        if (targetName.isEmpty()) {
                                             error = "Bitte eine Zutat eingeben."
                                             return@Button
                                         }
-                                        scope.launch {
-                                            error = null
-                                            try {
-                                                var targetId = selectedCatalogIngId
-                                                var targetName = ingQuery.trim()
-                                                if (targetId == null) {
-                                                    val existing = appState.ingredients.find {
-                                                        it.name.equals(targetName, ignoreCase = true)
-                                                    }
-                                                    if (existing != null) {
-                                                        targetId = existing.id
-                                                        targetName = existing.name
-                                                    } else {
-                                                        val created = appState.api.createIngredient(targetName)
-                                                        appState.refreshCatalog()
-                                                        targetId = created.id
-                                                        targetName = created.name
-                                                    }
-                                                }
-                                                ingredients = ingredients + WizIng(
-                                                    clientId = UUID.randomUUID().toString(),
-                                                    ingredientId = targetId,
-                                                    name = targetName,
-                                                    amount = amt,
-                                                    unit = ingUnit.trim().ifBlank { "g" },
-                                                    note = ingNote.trim()
-                                                )
-                                                ingQuery = ""
-                                                selectedCatalogIngId = null
-                                                ingAmount = "100"
-                                                ingNote = ""
-                                            } catch (e: Exception) {
-                                                error = e.message
-                                            }
+                                        error = null
+                                        val directDto = selectedCatalogIngId?.let { id ->
+                                            appState.ingredients.find { it.id == id }
+                                        } ?: appState.ingredients.find {
+                                            it.name.equals(targetName, ignoreCase = true)
+                                        }
+                                        if (directDto != null) {
+                                            appendIngredient(directDto, amt)
+                                        } else {
+                                            newIngAddAfterCreate = true
+                                            showNewIngSheet = true
                                         }
                                     },
                                     modifier = Modifier.fillMaxWidth()
@@ -701,30 +841,42 @@ fun RecipeWizardScreen(
                         }
 
                         Text("Zutatenliste (${ingredients.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                        ingredients.forEach { ing ->
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                        groupByGroupName(ingredients) { it.groupName }.forEach { grp ->
+                            if (grp.groupName != null) {
+                                Text(
+                                    text = grp.groupName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(top = 4.dp)
+                                )
+                            }
+                            grp.items.forEach { ing ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surface,
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text(
-                                        "${formatAmount(ing.amount)} ${ing.unit}",
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    Spacer(Modifier.width(10.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(ing.name, fontWeight = FontWeight.SemiBold)
-                                        if (ing.note.isNotBlank()) {
-                                            Text(ing.note, style = MaterialTheme.typography.labelSmall)
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            "${formatAmount(ing.amount)} ${ing.unit}",
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(ing.name, fontWeight = FontWeight.SemiBold)
+                                            if (ing.note.isNotBlank()) {
+                                                Text(ing.note, style = MaterialTheme.typography.labelSmall)
+                                            }
                                         }
-                                    }
-                                    IconButton(onClick = { ingredients = ingredients.filterNot { it.clientId == ing.clientId } }) {
-                                        Icon(Icons.Default.Delete, contentDescription = "Entfernen")
+                                        IconButton(onClick = { ingredients = ingredients.filterNot { it.clientId == ing.clientId } }) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Entfernen")
+                                        }
                                     }
                                 }
                             }
@@ -733,8 +885,17 @@ fun RecipeWizardScreen(
 
                     // ==================== TAB 2: SCHRITTE ==================== //
                     2 -> {
+                        val combinedGroups = (
+                            ingredients.mapNotNull { it.groupName.trim().ifBlank { null } } +
+                                steps.mapNotNull { it.groupName.trim().ifBlank { null } }
+                            ).distinct()
+
                         steps.forEachIndexed { idx, st ->
-                            Card(shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+                            Card(
+                                shape = RoundedCornerShape(18.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
                                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -768,6 +929,41 @@ fun RecipeWizardScreen(
                                             singleLine = true,
                                             modifier = Modifier.width(84.dp)
                                         )
+                                    }
+
+                                    OutlinedTextField(
+                                        value = st.groupName,
+                                        onValueChange = { v ->
+                                            if (v.length <= 120) {
+                                                steps = steps.map { if (it.id == st.id) it.copy(groupName = v) else it }
+                                            }
+                                        },
+                                        label = { Text("Schritt-Gruppe (optional, z. B. Teig zubereiten)") },
+                                        singleLine = true,
+                                        trailingIcon = {
+                                            if (st.groupName.isNotEmpty()) {
+                                                IconButton(onClick = {
+                                                    steps = steps.map { if (it.id == st.id) it.copy(groupName = "") else it }
+                                                }) {
+                                                    Icon(Icons.Default.Close, contentDescription = "Gruppe leeren")
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    if (combinedGroups.isNotEmpty()) {
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            combinedGroups.forEach { grp ->
+                                                FilterChip(
+                                                    selected = st.groupName.trim() == grp,
+                                                    onClick = {
+                                                        val nextGrp = if (st.groupName.trim() == grp) "" else grp
+                                                        steps = steps.map { if (it.id == st.id) it.copy(groupName = nextGrp) else it }
+                                                    },
+                                                    label = { Text(grp) }
+                                                )
+                                            }
+                                        }
                                     }
 
                                     OutlinedTextField(
@@ -848,7 +1044,7 @@ fun RecipeWizardScreen(
                                             st.imageIds.forEach { imgId ->
                                                 Box(modifier = Modifier.size(72.dp)) {
                                                     AsyncImage(
-                                                        model = appState.api.imageUrl(imgId, "thumb"),
+                                                        model = appState.api.imageRequest(imgId, "thumb"),
                                                         imageLoader = appState.api.imageLoader,
                                                         contentDescription = null,
                                                         contentScale = ContentScale.Crop,
@@ -886,7 +1082,11 @@ fun RecipeWizardScreen(
 
                     // ==================== TAB 3: VORSCHAU & VERÖFFENTLICHEN ==================== //
                     3 -> {
-                        Card(shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+                        Card(
+                            shape = RoundedCornerShape(20.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
                             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(title.ifBlank { "Kein Titel angegeben" }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                                 if (description.isNotBlank()) Text(description, style = MaterialTheme.typography.bodyMedium)
@@ -1060,5 +1260,92 @@ fun RecipeWizardScreen(
                 }
             )
         }
+    }
+
+    if (showNewIngSheet) {
+        NewIngredientSheet(
+            initialName = ingQuery.trim(),
+            categories = appState.ingredientCategories,
+            onCreate = { name, category, isPantryStaple, scopeChoice ->
+                appState.createIngredientAndRefresh(
+                    name = name,
+                    category = category,
+                    isPantryStaple = isPantryStaple,
+                    scope = scopeChoice
+                )
+            },
+            onCreated = { created ->
+                showNewIngSheet = false
+                val amt = ingAmount.replace(",", ".").toDoubleOrNull()
+                if (newIngAddAfterCreate && amt != null && amt > 0) {
+                    ingredients = ingredients + WizIng(
+                        clientId = UUID.randomUUID().toString(),
+                        ingredientId = created.id,
+                        name = created.name,
+                        amount = amt,
+                        unit = ingUnit.trim().ifBlank { "g" },
+                        note = ingNote.trim(),
+                        groupName = ingGroupName.trim()
+                    )
+                    ingQuery = ""
+                    debouncedIngQuery = ""
+                    selectedCatalogIngId = null
+                    ingAmount = "100"
+                    ingNote = ""
+                } else {
+                    ingQuery = created.name
+                    debouncedIngQuery = created.name
+                    selectedCatalogIngId = created.id
+                }
+                newIngAddAfterCreate = false
+            },
+            onDismiss = {
+                showNewIngSheet = false
+                newIngAddAfterCreate = false
+            }
+        )
+    }
+
+    if (showIngBrowser) {
+        IngredientBrowserDialog(
+            ingredients = appState.ingredients,
+            categories = appState.ingredientCategories,
+            categoryLabelFor = appState::categoryLabelFor,
+            initialQuery = ingQuery,
+            singleSelect = true,
+            onSelectSingle = { chosen ->
+                ingQuery = chosen.name
+                debouncedIngQuery = chosen.name
+                selectedCatalogIngId = chosen.id
+                showIngBrowser = false
+            },
+            onDismiss = { showIngBrowser = false }
+        )
+    }
+
+    if (showLabelBrowser) {
+        CatalogMultiSelectDialog(
+            title = "Labels wählen",
+            items = appState.labels.map { it.id to it.name },
+            initialSelectedIds = selectedLabelIds.toSet(),
+            onConfirm = { chosen ->
+                selectedLabelIds = chosen.toList()
+                showLabelBrowser = false
+            },
+            onDismiss = { showLabelBrowser = false }
+        )
+    }
+
+    if (showEquipmentBrowser) {
+        CatalogMultiSelectDialog(
+            title = "Geräte wählen",
+            items = appState.equipment.map { it.id to it.name },
+            initialSelectedIds = selectedEquipmentIds.toSet(),
+            onConfirm = { chosen ->
+                selectedEquipmentIds = chosen.toList()
+                showEquipmentBrowser = false
+            },
+            onDismiss = { showEquipmentBrowser = false }
+        )
     }
 }

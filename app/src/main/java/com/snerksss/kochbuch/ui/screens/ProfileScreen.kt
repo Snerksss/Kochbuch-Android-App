@@ -4,11 +4,13 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -29,6 +31,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -43,11 +46,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -60,6 +64,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -67,15 +72,20 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil3.compose.AsyncImage
 import com.snerksss.kochbuch.data.RegistrationKeyInfo
 import com.snerksss.kochbuch.ui.AppState
+import com.snerksss.kochbuch.ui.components.CompactTopBar
 import com.snerksss.kochbuch.ui.components.ConfirmDialog
 import com.snerksss.kochbuch.ui.components.PhotoPickerSheet
+import com.snerksss.kochbuch.util.formatFileSize
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProfileScreen(
     appState: AppState,
-    onBack: () -> Unit
+    onBack: (() -> Unit)? = null,
+    bottomBar: @Composable () -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -102,9 +112,15 @@ fun ProfileScreen(
     var logoutOthers by remember { mutableStateOf(false) }
 
     var serverUrl by remember { mutableStateOf(appState.api.store.serverUrl) }
+    var cacheBytes by remember { mutableLongStateOf(0L) }
+    var clearingCache by remember { mutableStateOf(false) }
 
     var feedback by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        cacheBytes = withContext(Dispatchers.IO) { appState.api.totalCacheSizeBytes() }
+    }
 
     val emailChanged = email.trim().lowercase() != (user?.email ?: "").lowercase()
 
@@ -135,20 +151,27 @@ fun ProfileScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("Mein Profil") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Zurück")
+            CompactTopBar(
+                title = { Text("Mein Profil", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                navigationIcon = if (onBack != null) {
+                    {
+                        IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Zurück", modifier = Modifier.size(20.dp))
+                        }
                     }
-                },
+                } else null,
                 actions = {
-                    IconButton(onClick = { scope.launch { appState.logout() } }) {
-                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Abmelden")
+                    IconButton(
+                        onClick = { scope.launch { appState.logout() } },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = "Abmelden", modifier = Modifier.size(20.dp))
                     }
                 }
             )
-        }
+        },
+        bottomBar = bottomBar,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0)
     ) { padding ->
         PullToRefreshBox(
             isRefreshing = isRefreshing,
@@ -197,12 +220,16 @@ fun ProfileScreen(
             }
 
             // Avatar + Basic Profile Card
-            Card(shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (avatarId != null) {
                             AsyncImage(
-                                model = appState.api.imageUrl(avatarId!!, "thumb"),
+                                model = appState.api.imageRequest(avatarId!!, "thumb"),
                                 imageLoader = appState.api.imageLoader,
                                 contentDescription = "Profilbild",
                                 contentScale = ContentScale.Crop,
@@ -315,7 +342,11 @@ fun ProfileScreen(
             }
 
             // One-time Registration Key Card
-            Card(shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
@@ -459,7 +490,11 @@ fun ProfileScreen(
             }
 
             // Password Change Card
-            Card(shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Passwort ändern", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     OutlinedTextField(
@@ -517,7 +552,11 @@ fun ProfileScreen(
             }
 
             // Server URL Card
-            Card(shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Server-Verbindung", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     OutlinedTextField(
@@ -534,6 +573,52 @@ fun ProfileScreen(
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Server-URL speichern") }
+                }
+            }
+
+            // Speicher & Cache Card
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Storage,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Speicher & Cache", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    }
+                    Text(
+                        text = "Bilder und Rezeptdaten werden lokal zwischengespeichert (${formatFileSize(cacheBytes)} belegt), damit die App schneller lädt.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                clearingCache = true
+                                try {
+                                    appState.clearAllCaches()
+                                    cacheBytes = withContext(Dispatchers.IO) { appState.api.totalCacheSizeBytes() }
+                                    feedback = "Cache geleert!"
+                                } finally {
+                                    clearingCache = false
+                                }
+                            }
+                        },
+                        enabled = !clearingCache,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (clearingCache) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text("Cache leeren")
+                    }
                 }
             }
 

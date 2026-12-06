@@ -134,6 +134,8 @@ fun SpinWheelDialog(
                     contentAlignment = Alignment.TopCenter,
                     modifier = Modifier.size(270.dp)
                 ) {
+                    val pointerColor = MaterialTheme.colorScheme.onSurface
+                    val hubInnerColor = MaterialTheme.colorScheme.surface
                     Canvas(modifier = Modifier.size(260.dp).align(Alignment.Center)) {
                         val radius = size.minDimension / 2f
                         val center = Offset(size.width / 2f, size.height / 2f)
@@ -172,8 +174,8 @@ fun SpinWheelDialog(
                         }
 
                         // Center hub
-                        drawCircle(color = Color.White, radius = 22f, center = center)
-                        drawCircle(color = Color(0xFF1C1917), radius = 14f, center = center)
+                        drawCircle(color = hubInnerColor, radius = 22f, center = center)
+                        drawCircle(color = pointerColor, radius = 14f, center = center)
                     }
 
                     // Top pointer triangle
@@ -184,7 +186,7 @@ fun SpinWheelDialog(
                             lineTo(size.width / 2f, size.height)
                             close()
                         }
-                        drawPath(path, color = Color(0xFF1C1917))
+                        drawPath(path, color = pointerColor)
                     }
                 }
 

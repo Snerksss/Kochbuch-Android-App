@@ -1,6 +1,6 @@
 package com.snerksss.kochbuch.ui.screens
 
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -55,17 +55,14 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.snerksss.kochbuch.data.ApiException
 import com.snerksss.kochbuch.ui.AppState
-import com.snerksss.kochbuch.ui.theme.Emerald600
+import com.snerksss.kochbuch.ui.theme.LocalIsDarkTheme
+import com.snerksss.kochbuch.ui.theme.successBadgeColors
 import kotlinx.coroutines.launch
 
 @Composable
 fun AuthScreen(appState: AppState) {
     val scope = rememberCoroutineScope()
-    val isDark = when (appState.darkModePref) {
-        "dark" -> true
-        "light" -> false
-        else -> isSystemInDarkTheme()
-    }
+    val isDark = LocalIsDarkTheme.current
 
     var isRegister by remember { mutableStateOf(false) }
     var registerStep by remember { mutableStateOf(1) }
@@ -127,6 +124,7 @@ fun AuthScreen(appState: AppState) {
 
                 Card(
                     shape = RoundedCornerShape(24.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -237,7 +235,7 @@ fun AuthScreen(appState: AppState) {
                                             Icon(
                                                 imageVector = Icons.Default.CheckCircle,
                                                 contentDescription = null,
-                                                tint = Emerald600,
+                                                tint = successBadgeColors().content,
                                                 modifier = Modifier.size(18.dp)
                                             )
                                             Spacer(Modifier.width(8.dp))

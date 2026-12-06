@@ -1,5 +1,6 @@
 package com.snerksss.kochbuch.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddShoppingCart
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -30,7 +32,9 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -51,7 +55,6 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -69,18 +72,30 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.snerksss.kochbuch.data.RecipeDetailDto
 import com.snerksss.kochbuch.data.RecipeIngredientDto
+import com.snerksss.kochbuch.data.RecipeNoteDto
 import com.snerksss.kochbuch.ui.AppState
+import com.snerksss.kochbuch.ui.components.AddToShoppingListSheet
+import com.snerksss.kochbuch.ui.components.CompactTopBar
 import com.snerksss.kochbuch.ui.components.ConfirmDialog
+import com.snerksss.kochbuch.ui.components.RecipeNotesSection
+import com.snerksss.kochbuch.ui.components.ShareRecipeSheet
 import com.snerksss.kochbuch.ui.components.StarRatingBar
 import com.snerksss.kochbuch.ui.components.StepTextView
+import com.snerksss.kochbuch.ui.theme.difficultyBadgeColors
+import com.snerksss.kochbuch.ui.theme.successBadgeColors
 import com.snerksss.kochbuch.util.difficultyLabel
 import com.snerksss.kochbuch.util.formatAmount
 import com.snerksss.kochbuch.util.formatDuration
+import com.snerksss.kochbuch.util.groupAndSortIngredients
+import com.snerksss.kochbuch.util.groupStepsChronologically
 import com.snerksss.kochbuch.util.parseHexColor
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -95,9 +110,11 @@ fun RecipeDetailScreen(
     onEdit: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    var recipe by remember { mutableStateOf<RecipeDetailDto?>(null) }
-    var loading by remember { mutableStateOf(true) }
+    var recipe by remember(recipeId) { mutableStateOf(appState.getCachedRecipeDetail(recipeId)) }
+    var notes by remember(recipeId) { mutableStateOf(appState.getCachedRecipeNotes(recipeId) ?: emptyList()) }
+    var loading by remember(recipeId) { mutableStateOf(recipe == null) }
     var error by remember { mutableStateOf<String?>(null) }
+    var feedback by remember { mutableStateOf<String?>(null) }
 
     var cookMode by remember { mutableStateOf(false) }
     var cookStepIdx by remember { mutableIntStateOf(0) }
@@ -107,18 +124,41 @@ fun RecipeDetailScreen(
     var scaleIngInput by remember { mutableStateOf("") }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
+    var showShareSheet by remember { mutableStateOf(false) }
+    var showShoppingSheet by remember { mutableStateOf(false) }
 
     // Timer state for cook mode
     var timerSecondsLeft by remember { mutableStateOf<Int?>(null) }
     var timerRunning by remember { mutableStateOf(false) }
 
     LaunchedEffect(recipeId) {
-        loading = true
+        val hadCached = recipe != null
+        loading = !hadCached
         error = null
         try {
-            recipe = appState.api.getRecipe(recipeId)
+            coroutineScope {
+                val recipeDef = async { appState.api.getRecipe(recipeId) }
+                val notesDef = async {
+                    try {
+                        appState.api.listRecipeNotes(recipeId)
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+                val freshRecipe = recipeDef.await()
+                recipe = freshRecipe
+                appState.putCachedRecipeDetail(freshRecipe)
+
+                val freshNotes = notesDef.await()
+                if (freshNotes != null) {
+                    notes = freshNotes
+                    appState.putCachedRecipeNotes(recipeId, freshNotes)
+                }
+            }
         } catch (e: Exception) {
-            error = e.message
+            if (!hadCached) {
+                error = e.message
+            }
         } finally {
             loading = false
         }
@@ -134,20 +174,23 @@ fun RecipeDetailScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text(recipe?.title ?: "Rezept", maxLines = 1) },
+            CompactTopBar(
+                title = { Text(recipe?.title ?: "Rezept", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Zurück")
+                    IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Zurück", modifier = Modifier.size(20.dp))
                     }
                 },
                 actions = {
                     if (recipe != null) {
-                        IconButton(onClick = { onEdit(recipeId) }) {
-                            Icon(Icons.Default.Edit, contentDescription = "Bearbeiten")
+                        IconButton(onClick = { showShareSheet = true }, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Default.Share, contentDescription = "Teilen", modifier = Modifier.size(20.dp))
                         }
-                        IconButton(onClick = { showDeleteConfirm = true }) {
-                            Icon(Icons.Default.Delete, contentDescription = "Löschen")
+                        IconButton(onClick = { onEdit(recipeId) }, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Default.Edit, contentDescription = "Bearbeiten", modifier = Modifier.size(20.dp))
+                        }
+                        IconButton(onClick = { showDeleteConfirm = true }, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Default.Delete, contentDescription = "Löschen", modifier = Modifier.size(20.dp))
                         }
                     }
                 }
@@ -179,6 +222,20 @@ fun RecipeDetailScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            feedback?.let { msg ->
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = msg,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
             // Mode Switch: Übersicht vs Koch-Modus
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 SegmentedButton(
@@ -205,7 +262,7 @@ fun RecipeDetailScreen(
                 // ==================== OVERVIEW MODE ==================== //
                 if (r.coverImageId != null) {
                     AsyncImage(
-                        model = appState.api.imageUrl(r.coverImageId, "large"),
+                        model = appState.api.imageRequest(r.coverImageId, "large", placeholderSize = "medium"),
                         imageLoader = appState.api.imageLoader,
                         contentDescription = r.title,
                         contentScale = ContentScale.Crop,
@@ -217,16 +274,40 @@ fun RecipeDetailScreen(
                 }
 
                 // Meta & Rating Card
-                Card(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
+                Card(
+                    shape = RoundedCornerShape(22.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        val diffBadge = difficultyBadgeColors(r.difficulty)
+                        val cookBadge = successBadgeColors()
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(50)) {
+                            Surface(color = diffBadge.container, shape = RoundedCornerShape(50)) {
                                 Text(
                                     difficultyLabel(r.difficulty),
+                                    color = diffBadge.content,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                 )
+                            }
+                            if (r.cookCount > 0) {
+                                Surface(color = cookBadge.container, shape = RoundedCornerShape(50)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        Icon(Icons.Default.Restaurant, contentDescription = null, tint = cookBadge.content, modifier = Modifier.size(12.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            "${r.cookCount}× gekocht",
+                                            color = cookBadge.content,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
                             }
                             r.labels.forEach { lbl ->
                                 Surface(color = parseHexColor(lbl.color), shape = RoundedCornerShape(50)) {
@@ -265,7 +346,9 @@ fun RecipeDetailScreen(
                                     scope.launch {
                                         try {
                                             appState.api.rateRecipe(r.id, stars)
-                                            recipe = appState.api.getRecipe(r.id)
+                                            val updated = appState.api.getRecipe(r.id)
+                                            recipe = updated
+                                            appState.putCachedRecipeDetail(updated)
                                         } catch (_: Exception) {
                                         }
                                     }
@@ -291,7 +374,11 @@ fun RecipeDetailScreen(
                 }
 
                 // Ingredients + Live Scaling Card
-                Card(shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
+                Card(
+                    shape = RoundedCornerShape(22.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -344,107 +431,178 @@ fun RecipeDetailScreen(
                             }
                         }
 
-                        // Ingredient rows (clickable to scale from that ingredient!)
-                        r.ingredients.forEach { ri ->
-                            val scaledAmt = ri.amount * scaleFactor
-                            Surface(
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        scaleIngDialog = ri
-                                        scaleIngInput = formatAmount(scaledAmt)
-                                    }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                        // Ingredient rows grouped & sorted by (categorySortOrder, name)
+                        val categoryOrderMap = remember(appState.ingredientCategories) {
+                            appState.ingredientCategories.associate { it.key to it.sortOrder }
+                        }
+                        val ingredientGroups = remember(r.ingredients, categoryOrderMap) {
+                            groupAndSortIngredients(r.ingredients, categoryOrderMap)
+                        }
+                        ingredientGroups.forEach { grp ->
+                            if (grp.groupName != null) {
+                                Text(
+                                    text = grp.groupName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(top = 4.dp)
+                                )
+                            }
+                            grp.items.forEach { ri ->
+                                val scaledAmt = ri.amount * scaleFactor
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            scaleIngDialog = ri
+                                            scaleIngInput = formatAmount(scaledAmt)
+                                        }
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(ri.ingredientName, fontWeight = FontWeight.SemiBold)
-                                        if (!ri.note.isNullOrBlank()) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(ri.ingredientName, fontWeight = FontWeight.SemiBold)
+                                            val catLabel = appState.categoryLabelFor(ri.category)
+                                                .takeIf { it.isNotBlank() && it != "Sonstiges" }
+                                            val subLine = listOfNotNull(
+                                                catLabel,
+                                                ri.note?.trim()?.ifBlank { null }
+                                            ).joinToString(" · ")
+                                            if (subLine.isNotEmpty()) {
+                                                Text(
+                                                    subLine,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.primaryContainer,
+                                            shape = RoundedCornerShape(10.dp)
+                                        ) {
                                             Text(
-                                                ri.note,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                text = "${formatAmount(scaledAmt)} ${ri.unit}",
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                fontWeight = FontWeight.Bold,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                                             )
                                         }
                                     }
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.primaryContainer,
-                                        shape = RoundedCornerShape(10.dp)
-                                    ) {
-                                        Text(
-                                            text = "${formatAmount(scaledAmt)} ${ri.unit}",
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                            fontWeight = FontWeight.Bold,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                        )
-                                    }
                                 }
+                            }
+                        }
+
+                        if (r.ingredients.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = { showShoppingSheet = true },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.AddShoppingCart, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Auf die Einkaufsliste")
                             }
                         }
                     }
                 }
 
-                // Steps List
+                // Steps List grouped chronologically by stepNumber
                 Text("Zubereitung (${r.steps.size} Schritte)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                r.steps.forEach { step ->
-                    Card(shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(28.dp)
+                groupStepsChronologically(r.steps).forEach { grp ->
+                    if (grp.groupName != null) {
+                        Text(
+                            text = grp.groupName,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    grp.items.forEach { step ->
+                        Card(
+                            shape = RoundedCornerShape(20.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Text("${step.stepNumber}", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
+                                            }
+                                        }
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(step.title ?: "Schritt ${step.stepNumber}", fontWeight = FontWeight.Bold)
+                                    }
+                                    if (step.durationMinutes != null && step.durationMinutes > 0) {
+                                        Text(formatDuration(step.durationMinutes), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                                    }
+                                }
+
+                                StepTextView(
+                                    instruction = step.instruction,
+                                    stepIngredients = step.stepIngredients,
+                                    scaleFactor = scaleFactor
+                                )
+
+                                if (step.imageIds.isNotEmpty()) {
+                                    Row(
+                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Text("${step.stepNumber}", color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
+                                        step.imageIds.forEach { imgId ->
+                                            AsyncImage(
+                                                model = appState.api.imageRequest(imgId, "medium"),
+                                                imageLoader = appState.api.imageLoader,
+                                                contentDescription = "Schritt ${step.stepNumber}",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .size(width = 180.dp, height = 130.dp)
+                                                    .clip(RoundedCornerShape(14.dp))
+                                            )
                                         }
                                     }
-                                    Spacer(Modifier.width(10.dp))
-                                    Text(step.title ?: "Schritt ${step.stepNumber}", fontWeight = FontWeight.Bold)
-                                }
-                                if (step.durationMinutes != null && step.durationMinutes > 0) {
-                                    Text(formatDuration(step.durationMinutes), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                                }
-                            }
-
-                            StepTextView(
-                                instruction = step.instruction,
-                                stepIngredients = step.stepIngredients,
-                                scaleFactor = scaleFactor
-                            )
-
-                            if (step.imageIds.isNotEmpty()) {
-                                Row(
-                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    step.imageIds.forEach { imgId ->
-                                        AsyncImage(
-                                            model = appState.api.imageUrl(imgId, "medium"),
-                                            imageLoader = appState.api.imageLoader,
-                                            contentDescription = "Schritt ${step.stepNumber}",
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .size(width = 180.dp, height = 130.dp)
-                                                .clip(RoundedCornerShape(14.dp))
-                                        )
-                                    }
                                 }
                             }
                         }
                     }
                 }
+
+                // Household Notes & Cook Log
+                RecipeNotesSection(
+                    recipeId = r.id,
+                    cookCount = r.cookCount,
+                    lastCookedAt = r.lastCookedAt,
+                    notes = notes,
+                    currentUserId = appState.user?.id,
+                    isHouseholdOwner = appState.activeHousehold?.role == "owner",
+                    api = appState.api,
+                    onNotesChanged = { updatedNotes ->
+                        notes = updatedNotes
+                        appState.putCachedRecipeNotes(r.id, updatedNotes)
+                    },
+                    onRecipeStatsRefresh = {
+                        try {
+                            val updated = appState.api.getRecipe(r.id)
+                            recipe = updated
+                            appState.putCachedRecipeDetail(updated)
+                        } catch (_: Exception) {
+                        }
+                    }
+                )
             } else {
                 // ==================== STEP-BY-STEP COOK MODE ==================== //
                 val step = r.steps[cookStepIdx]
@@ -454,14 +612,35 @@ fun RecipeDetailScreen(
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        "Schritt ${cookStepIdx + 1} von ${r.steps.size}",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            "Schritt ${cookStepIdx + 1} von ${r.steps.size}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        val groupLabel = step.groupName?.trim()?.ifBlank { null }
+                        if (groupLabel != null) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                shape = RoundedCornerShape(50)
+                            ) {
+                                Text(
+                                    text = groupLabel,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
                     Text(
                         "${formatAmount(scaledYield)} ${r.yieldUnit}",
                         style = MaterialTheme.typography.labelMedium,
@@ -471,6 +650,7 @@ fun RecipeDetailScreen(
 
                 Card(
                     shape = RoundedCornerShape(24.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -561,7 +741,7 @@ fun RecipeDetailScreen(
 
                         step.imageIds.forEach { imgId ->
                             AsyncImage(
-                                model = appState.api.imageUrl(imgId, "large"),
+                                model = appState.api.imageRequest(imgId, "large", placeholderSize = "medium"),
                                 imageLoader = appState.api.imageLoader,
                                 contentDescription = "Schritt ${step.stepNumber}",
                                 contentScale = ContentScale.Crop,
@@ -649,6 +829,7 @@ fun RecipeDetailScreen(
                     deleting = true
                     try {
                         appState.api.deleteRecipe(recipeId)
+                        appState.removeCachedRecipe(recipeId)
                         showDeleteConfirm = false
                         onBack()
                     } catch (e: Exception) {
@@ -659,6 +840,28 @@ fun RecipeDetailScreen(
                 }
             },
             onDismiss = { showDeleteConfirm = false }
+        )
+    }
+
+    if (showShareSheet && recipe != null) {
+        ShareRecipeSheet(
+            recipeId = recipeId,
+            recipeTitle = recipe!!.title,
+            api = appState.api,
+            onDismiss = { showShareSheet = false }
+        )
+    }
+
+    if (showShoppingSheet && recipe != null) {
+        AddToShoppingListSheet(
+            recipe = recipe!!,
+            scaleFactor = scaleFactor,
+            appState = appState,
+            onAdded = { res ->
+                showShoppingSheet = false
+                feedback = "${res.addedCount} hinzugefügt, ${res.mergedCount} zusammengeführt."
+            },
+            onDismiss = { showShoppingSheet = false }
         )
     }
 }

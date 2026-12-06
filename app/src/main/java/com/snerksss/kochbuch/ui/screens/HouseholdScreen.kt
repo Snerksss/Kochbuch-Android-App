@@ -6,11 +6,14 @@ import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,9 +30,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.RestoreFromTrash
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Button
@@ -46,7 +52,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,25 +66,36 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import coil3.compose.AsyncImage
 import com.snerksss.kochbuch.data.HouseholdMemberDto
+import com.snerksss.kochbuch.data.ImportResultDto
+import com.snerksss.kochbuch.data.TrashedHouseholdDto
 import com.snerksss.kochbuch.ui.AppState
+import com.snerksss.kochbuch.ui.components.CompactTopBar
 import com.snerksss.kochbuch.ui.components.ConfirmDialog
+import com.snerksss.kochbuch.ui.components.ImportOutcomeDialog
+import com.snerksss.kochbuch.ui.components.SlideToConfirmDialog
+import com.snerksss.kochbuch.ui.theme.dangerBadgeColors
+import com.snerksss.kochbuch.ui.theme.warningBadgeColors
+import com.snerksss.kochbuch.util.formatIsoDate
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HouseholdScreen(
     appState: AppState,
-    onBack: () -> Unit
+    onBack: (() -> Unit)? = null,
+    bottomBar: @Composable () -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val active = appState.activeHousehold
 
     var members by remember { mutableStateOf<List<HouseholdMemberDto>>(emptyList()) }
+    var trashedHouseholds by remember { mutableStateOf<List<TrashedHouseholdDto>>(emptyList()) }
     var inviteCode by remember { mutableStateOf<String?>(null) }
     var joinCode by remember { mutableStateOf("") }
     var newHouseholdName by remember { mutableStateOf("") }
@@ -87,9 +103,25 @@ fun HouseholdScreen(
     var error by remember { mutableStateOf<String?>(null) }
 
     var memberToRemove by remember { mutableStateOf<HouseholdMemberDto?>(null) }
+    var showTrashConfirm by remember { mutableStateOf(false) }
+    var trashingHousehold by remember { mutableStateOf(false) }
+    var permanentDeleteTarget by remember { mutableStateOf<TrashedHouseholdDto?>(null) }
+    var permanentDeleting by remember { mutableStateOf(false) }
+    var restoringId by remember { mutableStateOf<String?>(null) }
     var showLogoutAllConfirm by remember { mutableStateOf(false) }
     var exportingType by remember { mutableStateOf<String?>(null) }
     var importingZip by remember { mutableStateOf(false) }
+    var lastImportZipBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var importOutcome by remember { mutableStateOf<ImportResultDto?>(null) }
+    var forceImportingIndices by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var importDialogError by remember { mutableStateOf<String?>(null) }
+
+    suspend fun reloadTrash() {
+        try {
+            trashedHouseholds = appState.api.listTrashedHouseholds()
+        } catch (_: Exception) {
+        }
+    }
 
     val zipPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
@@ -99,10 +131,19 @@ fun HouseholdScreen(
                 importingZip = true
                 error = null
                 feedback = null
+                importDialogError = null
                 try {
-                    val res = appState.api.importCookbookZip(uri)
+                    val bytes = appState.api.readUriBytes(uri)
+                    val res = appState.api.importCookbookZipBytes(bytes)
+                    lastImportZipBytes = bytes
+                    importOutcome = res
+                    appState.invalidateRecipeCaches()
                     appState.refreshCatalog()
-                    feedback = "Import erfolgreich: ${res.importedRecipes} Rezepte, ${res.importedImages} Bilder importiert!"
+                    feedback = if (res.skippedDuplicates.isEmpty()) {
+                        "Import erfolgreich: ${res.importedRecipes} Rezepte, ${res.importedImages} Bilder importiert!"
+                    } else {
+                        "${res.importedRecipes} Rezepte importiert, ${res.skippedDuplicates.size} Duplikate übersprungen."
+                    }
                 } catch (e: Exception) {
                     error = e.message ?: "Bulk-Import fehlgeschlagen"
                 } finally {
@@ -138,27 +179,60 @@ fun HouseholdScreen(
         }
     }
 
+    fun exportAgentGuide() {
+        scope.launch {
+            exportingType = "guide"
+            error = null
+            feedback = null
+            try {
+                val file = appState.api.downloadAgentGuide(includeCatalog = true)
+                val contentUri = FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.fileprovider",
+                    file
+                )
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/markdown"
+                    putExtra(Intent.EXTRA_STREAM, contentUri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(shareIntent, "Agent-Anleitung (.md) teilen / speichern"))
+            } catch (e: Exception) {
+                error = e.message ?: "Agent-Anleitung konnte nicht geladen werden"
+            } finally {
+                exportingType = null
+            }
+        }
+    }
+
     LaunchedEffect(active?.id) {
+        reloadTrash()
         if (active != null) {
             try {
                 members = appState.api.listMembers(active.id)
             } catch (e: Exception) {
                 error = e.message
             }
+        } else {
+            members = emptyList()
         }
     }
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("Haushalt & Kochbuch") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Zurück")
+            CompactTopBar(
+                title = { Text("Haushalt & Kochbuch", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                navigationIcon = if (onBack != null) {
+                    {
+                        IconButton(onClick = onBack, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Zurück", modifier = Modifier.size(20.dp))
+                        }
                     }
-                }
+                } else null
             )
-        }
+        },
+        bottomBar = bottomBar,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0)
     ) { padding ->
         Column(
             modifier = Modifier
@@ -195,7 +269,11 @@ fun HouseholdScreen(
             }
 
             if (active != null) {
-                Card(shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text("Aktives Kochbuch", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                         Text(active.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -262,7 +340,7 @@ fun HouseholdScreen(
                             ) {
                                 if (m.avatarImageId != null) {
                                     AsyncImage(
-                                        model = appState.api.imageUrl(m.avatarImageId, "thumb"),
+                                        model = appState.api.imageRequest(m.avatarImageId, "thumb"),
                                         imageLoader = appState.api.imageLoader,
                                         contentDescription = m.displayName,
                                         contentScale = ContentScale.Crop,
@@ -302,12 +380,163 @@ fun HouseholdScreen(
                                 }
                             }
                         }
+
+                        if (active.role == "owner") {
+                            HorizontalDivider()
+                            OutlinedButton(
+                                onClick = { showTrashConfirm = true },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "Kochbuch löschen",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = "Wird zunächst 30 Tage im Papierkorb aufbewahrt.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (trashedHouseholds.isNotEmpty()) {
+                val warnBadge = warningBadgeColors()
+                val urgentBadge = dangerBadgeColors()
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(
+                            text = "Papierkorb (30 Tage)",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Gelöschte Kochbücher können innerhalb von 30 Tagen wiederhergestellt werden, bevor alle Rezepte und Bilder endgültig entfernt werden.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        trashedHouseholds.forEach { th ->
+                            val badge = if (th.daysRemaining <= 5) urgentBadge else warnBadge
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = th.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Surface(color = badge.container, shape = RoundedCornerShape(50)) {
+                                            Text(
+                                                text = "Noch ${th.daysRemaining} Tage",
+                                                color = badge.content,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "${th.recipeCount} Rezepte · ${th.memberCount} Mitglieder · Gelöscht am ${formatIsoDate(th.deletedAt)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    if (th.role == "owner") {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Button(
+                                                onClick = {
+                                                    scope.launch {
+                                                        restoringId = th.id
+                                                        error = null
+                                                        feedback = null
+                                                        try {
+                                                            val restored = appState.api.restoreHousehold(th.id)
+                                                            appState.invalidateRecipeCaches()
+                                                            appState.loadHouseholdsAndCatalog()
+                                                            appState.selectHousehold(restored.id)
+                                                            reloadTrash()
+                                                            feedback = "Kochbuch „${restored.name}“ wiederhergestellt!"
+                                                        } catch (e: Exception) {
+                                                            error = e.message ?: "Wiederherstellen fehlgeschlagen"
+                                                        } finally {
+                                                            restoringId = null
+                                                        }
+                                                    }
+                                                },
+                                                enabled = restoringId == null,
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                if (restoringId == th.id) {
+                                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                                                } else {
+                                                    Icon(Icons.Default.RestoreFromTrash, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                }
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(
+                                                    text = "Wiederherstellen",
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            OutlinedButton(
+                                                onClick = { permanentDeleteTarget = th },
+                                                enabled = restoringId == null,
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Icon(Icons.Default.DeleteForever, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(
+                                                    text = "Sofort löschen",
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
 
             // Join household
-            Card(shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Einem Kochbuch beitreten", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     OutlinedTextField(
@@ -339,7 +568,11 @@ fun HouseholdScreen(
             }
 
             // Create new household
-            Card(shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Neues Kochbuch anlegen", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     OutlinedTextField(
@@ -372,7 +605,11 @@ fun HouseholdScreen(
 
             // Export & Bulk Import Card
             if (active != null) {
-                Card(shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
                             "Kochbuch Export & Bulk-Import",
@@ -423,12 +660,29 @@ fun HouseholdScreen(
                             Spacer(Modifier.width(8.dp))
                             Text(if (importingZip) "Importiert..." else "Bulk-Import (.zip)")
                         }
+                        OutlinedButton(
+                            onClick = { exportAgentGuide() },
+                            enabled = exportingType == null,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (exportingType == "guide") {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.Default.Description, contentDescription = null)
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text("Agent-Anleitung (.md)")
+                        }
                     }
                 }
             }
 
             // Logout all devices
-            Card(shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.Security, contentDescription = null, tint = MaterialTheme.colorScheme.error)
@@ -489,6 +743,116 @@ fun HouseholdScreen(
                 scope.launch { appState.logoutAll() }
             },
             onDismiss = { showLogoutAllConfirm = false }
+        )
+    }
+
+    if (showTrashConfirm && active != null) {
+        SlideToConfirmDialog(
+            title = "Kochbuch löschen?",
+            description = "„${active.name}“ wird in den Papierkorb verschoben und kann 30 Tage lang wiederhergestellt werden. Danach werden alle Rezepte und Bilder endgültig entfernt.",
+            confirmLabel = "In Papierkorb",
+            sliderPrompt = "Zum Löschen nach rechts ziehen",
+            acknowledgeText = null,
+            loading = trashingHousehold,
+            onConfirm = {
+                scope.launch {
+                    trashingHousehold = true
+                    error = null
+                    feedback = null
+                    try {
+                        appState.api.trashHousehold(active.id)
+                        appState.invalidateRecipeCaches()
+                        inviteCode = null
+                        appState.loadHouseholdsAndCatalog()
+                        reloadTrash()
+                        showTrashConfirm = false
+                        feedback = "Kochbuch in den Papierkorb verschoben."
+                    } catch (e: Exception) {
+                        error = e.message ?: "Löschen fehlgeschlagen"
+                    } finally {
+                        trashingHousehold = false
+                    }
+                }
+            },
+            onDismiss = { showTrashConfirm = false }
+        )
+    }
+
+    permanentDeleteTarget?.let { target ->
+        SlideToConfirmDialog(
+            title = "Endgültig löschen?",
+            description = "„${target.name}“ mit ${target.recipeCount} Rezepten wird sofort und unwiderruflich gelöscht. Dies kann nicht rückgängig gemacht werden.",
+            confirmLabel = "Endgültig löschen",
+            sliderPrompt = "Zum Freigeben nach rechts ziehen",
+            acknowledgeText = "Ich verstehe, dass alle Rezepte und Bilder unwiderruflich gelöscht werden.",
+            loading = permanentDeleting,
+            onConfirm = {
+                scope.launch {
+                    permanentDeleting = true
+                    error = null
+                    feedback = null
+                    try {
+                        appState.api.permanentlyDeleteHousehold(target.id)
+                        reloadTrash()
+                        permanentDeleteTarget = null
+                        feedback = "Kochbuch „${target.name}“ endgültig gelöscht."
+                    } catch (e: Exception) {
+                        error = e.message ?: "Endgültiges Löschen fehlgeschlagen"
+                    } finally {
+                        permanentDeleting = false
+                    }
+                }
+            },
+            onDismiss = { permanentDeleteTarget = null }
+        )
+    }
+
+    importOutcome?.let { currentOutcome ->
+        ImportOutcomeDialog(
+            result = currentOutcome,
+            importingIndices = forceImportingIndices,
+            error = importDialogError,
+            onForceImport = { indices ->
+                val bytes = lastImportZipBytes
+                if (bytes == null) {
+                    importDialogError = "ZIP-Daten nicht mehr verfügbar. Bitte Datei erneut auswählen."
+                    return@ImportOutcomeDialog
+                }
+                scope.launch {
+                    forceImportingIndices = indices.toSet()
+                    importDialogError = null
+                    try {
+                        val res = appState.api.importCookbookZipBytes(
+                            bytes = bytes,
+                            onlyIndices = indices,
+                            allowDuplicates = true
+                        )
+                        appState.invalidateRecipeCaches()
+                        appState.refreshCatalog()
+                        val importedIndexSet = indices.toSet()
+                        val remainingSkipped = currentOutcome.skippedDuplicates.filterNot { it.index in importedIndexSet }
+                        importOutcome = currentOutcome.copy(
+                            importedRecipes = currentOutcome.importedRecipes + res.importedRecipes,
+                            skippedDuplicatesCount = remainingSkipped.size,
+                            importedImages = currentOutcome.importedImages + res.importedImages,
+                            createdIngredients = currentOutcome.createdIngredients + res.createdIngredients,
+                            createdLabels = currentOutcome.createdLabels + res.createdLabels,
+                            createdEquipment = currentOutcome.createdEquipment + res.createdEquipment,
+                            addedRecipes = currentOutcome.addedRecipes + res.addedRecipes,
+                            skippedDuplicates = remainingSkipped
+                        )
+                    } catch (e: Exception) {
+                        importDialogError = e.message ?: "Nachimport fehlgeschlagen"
+                    } finally {
+                        forceImportingIndices = emptySet()
+                    }
+                }
+            },
+            onDismiss = {
+                importOutcome = null
+                lastImportZipBytes = null
+                importDialogError = null
+            }
         )
     }
 }

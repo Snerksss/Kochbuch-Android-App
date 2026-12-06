@@ -99,11 +99,34 @@ data class InviteResponse(
 )
 
 @Serializable
+data class IngredientCategoryDto(
+    val key: String,
+    val label: String,
+    @SerialName("sort_order") val sortOrder: Int
+)
+
+@Serializable
 data class IngredientDto(
     val id: String,
     val name: String,
+    val category: String = "other",
     @SerialName("is_pantry_staple") val isPantryStaple: Boolean = false,
     @SerialName("is_global") val isGlobal: Boolean = false
+)
+
+@Serializable
+data class CreateIngredientRequest(
+    val name: String,
+    val category: String = "other",
+    @SerialName("is_pantry_staple") val isPantryStaple: Boolean = false,
+    val scope: String = "household"
+)
+
+@Serializable
+data class UpdateIngredientRequest(
+    val name: String? = null,
+    val category: String? = null,
+    @SerialName("is_pantry_staple") val isPantryStaple: Boolean? = null
 )
 
 @Serializable
@@ -142,6 +165,8 @@ data class RecipeSummaryDto(
     val equipment: List<EquipmentDto> = emptyList(),
     @SerialName("ingredient_count") val ingredientCount: Int = 0,
     @SerialName("step_count") val stepCount: Int = 0,
+    @SerialName("last_cooked_at") val lastCookedAt: String? = null,
+    @SerialName("cook_count") val cookCount: Int = 0,
     @SerialName("created_at") val createdAt: String = "",
     @SerialName("updated_at") val updatedAt: String = ""
 )
@@ -151,10 +176,12 @@ data class RecipeIngredientDto(
     val id: String,
     @SerialName("ingredient_id") val ingredientId: String,
     @SerialName("ingredient_name") val ingredientName: String,
+    val category: String = "other",
     @SerialName("is_pantry_staple") val isPantryStaple: Boolean = false,
     val amount: Double,
     val unit: String,
     val note: String? = null,
+    @SerialName("group_name") val groupName: String? = null,
     @SerialName("sort_order") val sortOrder: Int = 0
 )
 
@@ -180,6 +207,7 @@ data class RecipeStepDto(
     val instruction: String = "",
     @SerialName("duration_minutes") val durationMinutes: Int? = null,
     @SerialName("duration_type") val durationType: String = "active",
+    @SerialName("group_name") val groupName: String? = null,
     @SerialName("step_ingredients") val stepIngredients: List<RecipeStepIngredientDto> = emptyList(),
     @SerialName("image_ids") val imageIds: List<String> = emptyList()
 )
@@ -207,6 +235,8 @@ data class RecipeDetailDto(
     val equipment: List<EquipmentDto> = emptyList(),
     @SerialName("ingredient_count") val ingredientCount: Int = 0,
     @SerialName("step_count") val stepCount: Int = 0,
+    @SerialName("last_cooked_at") val lastCookedAt: String? = null,
+    @SerialName("cook_count") val cookCount: Int = 0,
     val ingredients: List<RecipeIngredientDto> = emptyList(),
     val steps: List<RecipeStepDto> = emptyList(),
     @SerialName("created_at") val createdAt: String = "",
@@ -220,6 +250,7 @@ data class RecipeIngredientInputDto(
     val amount: Double,
     val unit: String,
     val note: String? = null,
+    @SerialName("group_name") val groupName: String? = null,
     @SerialName("sort_order") val sortOrder: Int = 0
 )
 
@@ -238,6 +269,7 @@ data class RecipeStepInputDto(
     val instruction: String = "",
     @SerialName("duration_minutes") val durationMinutes: Int? = null,
     @SerialName("duration_type") val durationType: String = "active",
+    @SerialName("group_name") val groupName: String? = null,
     @SerialName("step_ingredients") val stepIngredients: List<RecipeStepIngredientInputDto> = emptyList(),
     @SerialName("image_ids") val imageIds: List<String> = emptyList()
 )
@@ -277,12 +309,34 @@ data class ImageUploadResponse(
 )
 
 @Serializable
+data class ImportedRecipeItemDto(
+    val index: Int,
+    @SerialName("recipe_id") val recipeId: String,
+    val title: String,
+    val status: String = "published"
+)
+
+@Serializable
+data class SkippedDuplicateItemDto(
+    val index: Int,
+    val title: String,
+    val status: String = "published",
+    @SerialName("existing_recipe_id") val existingRecipeId: String,
+    @SerialName("existing_recipe_title") val existingRecipeTitle: String,
+    @SerialName("ingredient_count") val ingredientCount: Int = 0,
+    @SerialName("step_count") val stepCount: Int = 0
+)
+
+@Serializable
 data class ImportResultDto(
-    @SerialName("imported_recipes") val importedRecipes: Int,
-    @SerialName("imported_images") val importedImages: Int,
-    @SerialName("created_ingredients") val createdIngredients: Int,
-    @SerialName("created_labels") val createdLabels: Int,
-    @SerialName("created_equipment") val createdEquipment: Int
+    @SerialName("imported_recipes") val importedRecipes: Int = 0,
+    @SerialName("skipped_duplicates_count") val skippedDuplicatesCount: Int = 0,
+    @SerialName("imported_images") val importedImages: Int = 0,
+    @SerialName("created_ingredients") val createdIngredients: Int = 0,
+    @SerialName("created_labels") val createdLabels: Int = 0,
+    @SerialName("created_equipment") val createdEquipment: Int = 0,
+    @SerialName("added_recipes") val addedRecipes: List<ImportedRecipeItemDto> = emptyList(),
+    @SerialName("skipped_duplicates") val skippedDuplicates: List<SkippedDuplicateItemDto> = emptyList()
 )
 
 @Serializable
@@ -300,4 +354,162 @@ data class RecipeFilterQuery(
     val equipmentIds: List<String> = emptyList(),
     val difficulty: String? = null,
     val maxTime: Int? = null
+)
+
+data class RecipePageDto(
+    val items: List<RecipeSummaryDto>,
+    val totalCount: Int,
+    val limit: Int,
+    val offset: Int,
+    val hasMore: Boolean
+)
+
+@Serializable
+data class RecipeNoteDto(
+    val id: String,
+    @SerialName("recipe_id") val recipeId: String,
+    @SerialName("author_id") val authorId: String? = null,
+    @SerialName("author_name") val authorName: String? = null,
+    @SerialName("author_avatar_image_id") val authorAvatarImageId: String? = null,
+    @SerialName("note_type") val noteType: String,
+    val content: String = "",
+    @SerialName("cooked_at") val cookedAt: String? = null,
+    @SerialName("created_at") val createdAt: String = "",
+    @SerialName("updated_at") val updatedAt: String = ""
+)
+
+@Serializable
+data class CreateRecipeNoteRequest(
+    val content: String = "",
+    @SerialName("note_type") val noteType: String = "note",
+    @SerialName("cooked_at") val cookedAt: String? = null
+)
+
+@Serializable
+data class UpdateRecipeNoteRequest(
+    val content: String? = null,
+    @SerialName("note_type") val noteType: String? = null,
+    @SerialName("cooked_at") val cookedAt: String? = null
+)
+
+@Serializable
+data class ShareLinkDto(
+    val id: String,
+    @SerialName("recipe_id") val recipeId: String,
+    val token: String,
+    @SerialName("share_path") val sharePath: String,
+    val label: String? = null,
+    @SerialName("expires_at") val expiresAt: String? = null,
+    @SerialName("revoked_at") val revokedAt: String? = null,
+    @SerialName("is_active") val isActive: Boolean = true,
+    @SerialName("access_count") val accessCount: Int = 0,
+    @SerialName("last_accessed_at") val lastAccessedAt: String? = null,
+    @SerialName("created_at") val createdAt: String = ""
+)
+
+@Serializable
+data class CreateShareLinkRequest(
+    @SerialName("duration_preset") val durationPreset: String = "7d",
+    @SerialName("expires_at") val expiresAt: String? = null,
+    val label: String? = null
+)
+
+@Serializable
+data class PublicSharedRecipeDto(
+    val title: String,
+    val description: String? = null,
+    @SerialName("cover_image_id") val coverImageId: String? = null,
+    @SerialName("yield_type") val yieldType: String = "servings",
+    @SerialName("yield_value") val yieldValue: Double = 4.0,
+    @SerialName("yield_unit") val yieldUnit: String = "Personen",
+    val difficulty: String = "medium",
+    @SerialName("time_mode") val timeMode: String = "manual",
+    @SerialName("prep_time_minutes") val prepTimeMinutes: Int? = null,
+    @SerialName("cook_time_minutes") val cookTimeMinutes: Int? = null,
+    @SerialName("total_time_minutes") val totalTimeMinutes: Int? = null,
+    val labels: List<LabelDto> = emptyList(),
+    val equipment: List<EquipmentDto> = emptyList(),
+    val ingredients: List<RecipeIngredientDto> = emptyList(),
+    val steps: List<RecipeStepDto> = emptyList(),
+    @SerialName("expires_at") val expiresAt: String? = null,
+    @SerialName("shared_at") val sharedAt: String = ""
+)
+
+@Serializable
+data class TrashedHouseholdDto(
+    val id: String,
+    val name: String,
+    val role: String,
+    @SerialName("member_count") val memberCount: Int = 0,
+    @SerialName("recipe_count") val recipeCount: Int = 0,
+    @SerialName("created_at") val createdAt: String = "",
+    @SerialName("deleted_at") val deletedAt: String = "",
+    @SerialName("purge_at") val purgeAt: String = "",
+    @SerialName("days_remaining") val daysRemaining: Int = 0
+)
+
+@Serializable
+data class ShoppingListItemDto(
+    val id: String,
+    @SerialName("ingredient_id") val ingredientId: String? = null,
+    @SerialName("display_name") val displayName: String,
+    val category: String = "other",
+    @SerialName("category_label") val categoryLabel: String = "Sonstiges",
+    @SerialName("is_pantry_staple") val isPantryStaple: Boolean = false,
+    val amount: Double? = null,
+    val unit: String? = null,
+    val note: String? = null,
+    @SerialName("is_checked") val isChecked: Boolean = false,
+    @SerialName("source_recipe_id") val sourceRecipeId: String? = null,
+    @SerialName("source_recipe_title") val sourceRecipeTitle: String? = null,
+    @SerialName("created_at") val createdAt: String = "",
+    @SerialName("updated_at") val updatedAt: String = ""
+)
+
+@Serializable
+data class ShoppingListResponseDto(
+    val items: List<ShoppingListItemDto> = emptyList(),
+    @SerialName("unchecked_count") val uncheckedCount: Int = 0,
+    @SerialName("checked_count") val checkedCount: Int = 0
+)
+
+@Serializable
+data class CreateShoppingListItemRequest(
+    @SerialName("ingredient_id") val ingredientId: String? = null,
+    @SerialName("custom_name") val customName: String? = null,
+    val category: String? = null,
+    val amount: Double? = null,
+    val unit: String? = null,
+    val note: String? = null,
+    @SerialName("merge_existing") val mergeExisting: Boolean = true
+)
+
+@Serializable
+data class UpdateShoppingListItemRequest(
+    @SerialName("is_checked") val isChecked: Boolean? = null,
+    val amount: Double? = null,
+    val unit: String? = null,
+    val note: String? = null,
+    val category: String? = null,
+    @SerialName("custom_name") val customName: String? = null
+)
+
+@Serializable
+data class AddFromRecipeRequest(
+    @SerialName("scale_factor") val scaleFactor: Double = 1.0,
+    @SerialName("exclude_pantry_staples") val excludePantryStaples: Boolean = true,
+    @SerialName("recipe_ingredient_ids") val recipeIngredientIds: List<String>? = null
+)
+
+@Serializable
+data class AddFromRecipeResponseDto(
+    @SerialName("added_count") val addedCount: Int = 0,
+    @SerialName("merged_count") val mergedCount: Int = 0,
+    @SerialName("skipped_pantry_count") val skippedPantryCount: Int = 0,
+    val items: List<ShoppingListItemDto> = emptyList()
+)
+
+@Serializable
+data class DeletedCountResponseDto(
+    @SerialName("deleted_count") val deletedCount: Int = 0
 )

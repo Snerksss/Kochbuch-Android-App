@@ -30,6 +30,16 @@ class SessionStore(context: Context) {
         get() = prefs.getString(KEY_DARK_MODE, "system") ?: "system"
         set(value) = prefs.edit().putString(KEY_DARK_MODE, value).apply()
 
+    var recipePageSize: Int
+        get() {
+            val saved = prefs.getInt(KEY_RECIPE_PAGE_SIZE, DEFAULT_PAGE_SIZE)
+            return if (saved in ALLOWED_PAGE_SIZES) saved else DEFAULT_PAGE_SIZE
+        }
+        set(value) {
+            val valid = if (value in ALLOWED_PAGE_SIZES) value else DEFAULT_PAGE_SIZE
+            prefs.edit().putInt(KEY_RECIPE_PAGE_SIZE, valid).apply()
+        }
+
     fun clearAuth() {
         prefs.edit()
             .remove(KEY_ACCESS_TOKEN)
@@ -40,10 +50,13 @@ class SessionStore(context: Context) {
 
     companion object {
         const val DEFAULT_SERVER_URL = "https://api.kochbuch.lenaundsimon.de"
+        const val DEFAULT_PAGE_SIZE = 24
+        val ALLOWED_PAGE_SIZES = listOf(12, 24, 50, 100)
         private const val KEY_SERVER_URL = "server_url"
         private const val KEY_ACCESS_TOKEN = "access_token"
         private const val KEY_REFRESH_TOKEN = "refresh_token"
         private const val KEY_HOUSEHOLD_ID = "household_id"
         private const val KEY_DARK_MODE = "dark_mode"
+        private const val KEY_RECIPE_PAGE_SIZE = "recipe_page_size"
     }
 }
