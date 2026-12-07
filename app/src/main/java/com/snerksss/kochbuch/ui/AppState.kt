@@ -5,17 +5,22 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.snerksss.kochbuch.data.ApiClient
+import com.snerksss.kochbuch.data.ApiException
 import com.snerksss.kochbuch.data.EquipmentDto
 import com.snerksss.kochbuch.data.HouseholdDto
 import com.snerksss.kochbuch.data.IngredientCategoryDto
 import com.snerksss.kochbuch.data.IngredientDto
 import com.snerksss.kochbuch.data.LabelDto
+import com.snerksss.kochbuch.data.PendingShoppingOp
 import com.snerksss.kochbuch.data.RecipeDetailDto
 import com.snerksss.kochbuch.data.RecipeFilterQuery
 import com.snerksss.kochbuch.data.RecipeNoteDto
 import com.snerksss.kochbuch.data.RecipePageDto
 import com.snerksss.kochbuch.data.ShoppingListResponseDto
+import com.snerksss.kochbuch.data.UpdateShoppingListItemRequest
 import com.snerksss.kochbuch.data.UserDto
+import com.snerksss.kochbuch.data.applyPendingShoppingOps
+import com.snerksss.kochbuch.data.mergePendingShoppingOp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -27,7 +32,13 @@ class AppState(
     val api: ApiClient,
     private val scope: CoroutineScope
 ) {
+    val timerManager = CookTimerManager(scope)
+
     var authLoading by mutableStateOf(true)
+        private set
+    var isOffline by mutableStateOf(false)
+        private set
+    var pendingShoppingOpsCount by mutableIntStateOf(0)
         private set
     var user by mutableStateOf<UserDto?>(null)
         private set
@@ -73,24 +84,88 @@ class AppState(
                 coroutineScope {
                     val userDeferred = async { api.me() }
                     val householdsDeferred = async { api.listHouseholds() }
-                    user = userDeferred.await()
-                    applyHouseholds(householdsDeferred.await())
+                    val loadedUser = userDeferred.await()
+                    val loadedHouseholds = householdsDeferred.await()
+                    user = loadedUser
+                    applyHouseholds(loadedHouseholds)
+                    isOffline = false
+                    scope.launch(Dispatchers.IO) {
+                        api.localCache.saveUser(loadedUser)
+                        api.localCache.saveHouseholds(loadedHouseholds)
+                    }
                 }
                 hydrateCatalogFromDisk(activeHouseholdId)
-                // Load catalog in background so RecipesScreen opens immediately
+                // Load catalog & flush offline queue in background so RecipesScreen opens immediately
                 scope.launch {
                     try {
+                        syncPendingShoppingOps()
                         refreshCatalog()
                     } catch (_: Exception) {
                     }
                 }
             }
-        } catch (_: Exception) {
-            api.store.clearAuth()
-            user = null
+        } catch (e: Exception) {
+            if (e is ApiException && (e.statusCode == 401 || e.statusCode == 403)) {
+                api.store.clearAuth()
+                user = null
+                isOffline = false
+            } else {
+                // Network or transient server error: fall back to disk cache instead of logging out
+                val (cachedUser, cachedHouseholds) = withContext(Dispatchers.IO) {
+                    api.localCache.loadUser() to api.localCache.loadHouseholds()
+                }
+                if (cachedUser != null) {
+                    user = cachedUser
+                    if (!cachedHouseholds.isNullOrEmpty()) {
+                        applyHouseholds(cachedHouseholds)
+                    }
+                    hydrateCatalogFromDisk(activeHouseholdId)
+                    isOffline = true
+                } else {
+                    isOffline = true
+                }
+            }
         } finally {
             authLoading = false
         }
+    }
+
+    fun retryConnection() {
+        scope.launch {
+            if (user == null && api.store.accessToken != null) {
+                bootstrap()
+                return@launch
+            }
+            try {
+                coroutineScope {
+                    val userDeferred = async { api.me() }
+                    val householdsDeferred = async { api.listHouseholds() }
+                    val freshUser = userDeferred.await()
+                    val freshHouseholds = householdsDeferred.await()
+                    user = freshUser
+                    applyHouseholds(freshHouseholds)
+                    isOffline = false
+                    scope.launch(Dispatchers.IO) {
+                        api.localCache.saveUser(freshUser)
+                        api.localCache.saveHouseholds(freshHouseholds)
+                    }
+                }
+                syncPendingShoppingOps()
+                refreshCatalog()
+            } catch (e: Exception) {
+                if (e is ApiException && (e.statusCode == 401 || e.statusCode == 403)) {
+                    api.store.clearAuth()
+                    user = null
+                    isOffline = false
+                } else {
+                    isOffline = true
+                }
+            }
+        }
+    }
+
+    fun markOffline(offline: Boolean) {
+        isOffline = offline
     }
 
     private suspend fun hydrateCatalogFromDisk(householdId: String?) = withContext(Dispatchers.IO) {
@@ -103,12 +178,20 @@ class AppState(
             val ings = api.localCache.loadIngredients(householdId)
             val eqs = api.localCache.loadEquipment(householdId)
             val shop = api.localCache.loadShoppingList(householdId)
+            val pendingOps = api.localCache.loadPendingShoppingOps(householdId)
+            pendingShoppingOpsCount = pendingOps.size
             if (lbls != null && labels.isEmpty()) labels = lbls
             if (ings != null && ingredients.isEmpty()) ingredients = ings
             if (eqs != null && equipment.isEmpty()) equipment = eqs
             if (shop != null) {
-                shoppingListCache[householdId] = shop
-                shoppingUncheckedCount = shop.uncheckedCount
+                val overlaid = applyPendingShoppingOps(shop.items, pendingOps)
+                val effective = shop.copy(
+                    items = overlaid,
+                    uncheckedCount = overlaid.count { !it.isChecked },
+                    checkedCount = overlaid.count { it.isChecked }
+                )
+                shoppingListCache[householdId] = effective
+                shoppingUncheckedCount = effective.uncheckedCount
             }
         }
     }
@@ -126,13 +209,20 @@ class AppState(
             ingredients = emptyList()
             equipment = emptyList()
             shoppingUncheckedCount = 0
+            pendingShoppingOpsCount = 0
         }
     }
 
     suspend fun loadHouseholdsAndCatalog() {
-        applyHouseholds(api.listHouseholds())
+        val list = api.listHouseholds()
+        applyHouseholds(list)
+        isOffline = false
+        scope.launch(Dispatchers.IO) {
+            api.localCache.saveHouseholds(list)
+        }
         scope.launch {
             try {
+                syncPendingShoppingOps()
                 refreshCatalog()
             } catch (_: Exception) {
             }
@@ -166,9 +256,18 @@ class AppState(
             labels = lblsResult
             ingredients = ingsResult
             equipment = eqsResult
+            isOffline = false
             if (shopResult != null) {
-                shoppingListCache[hhId] = shopResult
-                shoppingUncheckedCount = shopResult.uncheckedCount
+                val pendingOps = withContext(Dispatchers.IO) { api.localCache.loadPendingShoppingOps(hhId) }
+                pendingShoppingOpsCount = pendingOps.size
+                val overlaid = applyPendingShoppingOps(shopResult.items, pendingOps)
+                val effective = shopResult.copy(
+                    items = overlaid,
+                    uncheckedCount = overlaid.count { !it.isChecked },
+                    checkedCount = overlaid.count { it.isChecked }
+                )
+                shoppingListCache[hhId] = effective
+                shoppingUncheckedCount = effective.uncheckedCount
             }
             scope.launch(Dispatchers.IO) {
                 api.localCache.saveIngredientCategories(catsResult)
@@ -176,7 +275,7 @@ class AppState(
                 api.localCache.saveIngredients(hhId, ingsResult)
                 api.localCache.saveEquipment(hhId, eqsResult)
                 if (shopResult != null) {
-                    api.localCache.saveShoppingList(hhId, shopResult)
+                    api.localCache.saveShoppingList(hhId, shoppingListCache[hhId] ?: shopResult)
                 }
             }
         } else {
@@ -186,10 +285,63 @@ class AppState(
             ingredients = emptyList()
             equipment = emptyList()
             shoppingUncheckedCount = 0
+            pendingShoppingOpsCount = 0
+            isOffline = false
             scope.launch(Dispatchers.IO) {
                 api.localCache.saveIngredientCategories(catsResult)
             }
         }
+    }
+
+    suspend fun enqueueShoppingOp(op: PendingShoppingOp) {
+        val hhId = activeHouseholdId ?: return
+        val updated = withContext(Dispatchers.IO) {
+            val current = api.localCache.loadPendingShoppingOps(hhId)
+            val merged = mergePendingShoppingOp(current, op)
+            api.localCache.savePendingShoppingOps(hhId, merged)
+            merged
+        }
+        pendingShoppingOpsCount = updated.size
+    }
+
+    suspend fun syncPendingShoppingOps(): Boolean {
+        val hhId = activeHouseholdId ?: return true
+        val ops = withContext(Dispatchers.IO) { api.localCache.loadPendingShoppingOps(hhId) }
+        if (ops.isEmpty()) {
+            pendingShoppingOpsCount = 0
+            return true
+        }
+        val remaining = mutableListOf<PendingShoppingOp>()
+        var allSucceeded = true
+        for (op in ops) {
+            try {
+                when (op.opType) {
+                    "toggle" -> api.updateShoppingListItem(
+                        itemId = op.itemId,
+                        request = UpdateShoppingListItemRequest(isChecked = op.isChecked)
+                    )
+                    "delete" -> api.deleteShoppingListItem(op.itemId)
+                }
+            } catch (e: ApiException) {
+                if (e.statusCode == 404) {
+                    // Item already gone on server; drop op
+                } else {
+                    remaining.add(op)
+                    allSucceeded = false
+                }
+            } catch (_: Exception) {
+                remaining.add(op)
+                allSucceeded = false
+            }
+        }
+        withContext(Dispatchers.IO) {
+            api.localCache.savePendingShoppingOps(hhId, remaining)
+        }
+        pendingShoppingOpsCount = remaining.size
+        if (allSucceeded) {
+            isOffline = false
+        }
+        return allSucceeded
     }
 
     private fun isDefaultFilter(filter: RecipeFilterQuery): Boolean =
@@ -349,6 +501,10 @@ class AppState(
     suspend fun login(email: String, password: String) {
         val res = api.login(email, password)
         user = res.user
+        isOffline = false
+        scope.launch(Dispatchers.IO) {
+            api.localCache.saveUser(res.user)
+        }
         loadHouseholdsAndCatalog()
     }
 
@@ -361,11 +517,20 @@ class AppState(
     ) {
         val res = api.register(registrationToken, email, password, displayName, householdName)
         user = res.user
+        isOffline = false
+        scope.launch(Dispatchers.IO) {
+            api.localCache.saveUser(res.user)
+        }
         loadHouseholdsAndCatalog()
     }
 
     suspend fun refreshUser() {
-        user = api.me()
+        val fresh = api.me()
+        user = fresh
+        isOffline = false
+        scope.launch(Dispatchers.IO) {
+            api.localCache.saveUser(fresh)
+        }
     }
 
     fun selectHousehold(id: String) {
@@ -375,9 +540,11 @@ class AppState(
         ingredients = emptyList()
         equipment = emptyList()
         shoppingUncheckedCount = 0
+        pendingShoppingOpsCount = 0
         scope.launch {
             hydrateCatalogFromDisk(id)
             try {
+                syncPendingShoppingOps()
                 refreshCatalog()
             } catch (_: Exception) {
             }
@@ -386,24 +553,17 @@ class AppState(
 
     suspend fun logout() {
         api.logout()
-        user = null
-        households = emptyList()
-        activeHouseholdId = null
-        labels = emptyList()
-        ingredients = emptyList()
-        ingredientCategories = emptyList()
-        equipment = emptyList()
-        shoppingUncheckedCount = 0
-        recipePageCache.clear()
-        recipeDetailCache.clear()
-        recipeNotesCache.clear()
-        shoppingListCache.clear()
-        scope.launch(Dispatchers.IO) { api.localCache.clearAll() }
+        clearSessionState()
     }
 
     suspend fun logoutAll() {
         api.logoutAll()
+        clearSessionState()
+    }
+
+    private fun clearSessionState() {
         user = null
+        isOffline = false
         households = emptyList()
         activeHouseholdId = null
         labels = emptyList()
@@ -411,6 +571,7 @@ class AppState(
         ingredientCategories = emptyList()
         equipment = emptyList()
         shoppingUncheckedCount = 0
+        pendingShoppingOpsCount = 0
         recipePageCache.clear()
         recipeDetailCache.clear()
         recipeNotesCache.clear()

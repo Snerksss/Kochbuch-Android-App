@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.Color
 import com.snerksss.kochbuch.data.RecipeIngredientDto
 import com.snerksss.kochbuch.data.RecipeStepDto
 import com.snerksss.kochbuch.data.RecipeSummaryDto
+import com.snerksss.kochbuch.data.ShoppingListItemDto
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.text.Collator
 import java.text.DecimalFormat
@@ -293,4 +294,64 @@ fun groupStepsChronologically(steps: List<RecipeStepDto>): List<NamedGroup<Recip
         result.add(NamedGroup(currentLabel, currentBucket))
     }
     return result
+}
+
+enum class RecipeSortOrder(val label: String) {
+    DEFAULT("Standard"),
+    RATING_DESC("Beste Bewertung"),
+    FASTEST("Schnellste zuerst"),
+    MOST_COOKED("Am häufigsten gekocht"),
+    LEAST_RECENTLY_COOKED("Lange nicht gekocht"),
+    TITLE_ASC("A–Z")
+}
+
+fun sortRecipes(
+    recipes: List<RecipeSummaryDto>,
+    order: RecipeSortOrder
+): List<RecipeSummaryDto> = when (order) {
+    RecipeSortOrder.DEFAULT -> recipes
+    RecipeSortOrder.TITLE_ASC -> sortRecipesAlphabetically(recipes)
+    RecipeSortOrder.RATING_DESC -> recipes.sortedWith(
+        compareByDescending<RecipeSummaryDto> { it.averageRating ?: -1.0 }
+            .thenByDescending { it.ratingCount }
+            .thenBy { it.title.lowercase(Locale.GERMANY) }
+    )
+    RecipeSortOrder.FASTEST -> recipes.sortedWith(
+        compareBy<RecipeSummaryDto> { it.totalTimeMinutes?.takeIf { t -> t > 0 } ?: Int.MAX_VALUE }
+            .thenBy { it.title.lowercase(Locale.GERMANY) }
+    )
+    RecipeSortOrder.MOST_COOKED -> recipes.sortedWith(
+        compareByDescending<RecipeSummaryDto> { it.cookCount }
+            .thenBy { it.title.lowercase(Locale.GERMANY) }
+    )
+    RecipeSortOrder.LEAST_RECENTLY_COOKED -> recipes.sortedWith(
+        compareBy<RecipeSummaryDto> { parseIsoInstant(it.lastCookedAt)?.toEpochMilli() ?: Long.MIN_VALUE }
+            .thenBy { it.title.lowercase(Locale.GERMANY) }
+    )
+}
+
+fun formatShoppingListAsText(items: List<ShoppingListItemDto>): String {
+    val open = items.filter { !it.isChecked }
+    if (open.isEmpty()) return "Einkaufsliste ist leer."
+    val grouped = LinkedHashMap<String, MutableList<ShoppingListItemDto>>()
+    for (item in open) {
+        grouped.getOrPut(item.categoryLabel.ifBlank { "Sonstiges" }) { mutableListOf() }.add(item)
+    }
+    return buildString {
+        appendLine("Einkaufsliste:")
+        grouped.forEach { (cat, catItems) ->
+            appendLine()
+            appendLine("— $cat —")
+            catItems.forEach { item ->
+                val qty = if (item.amount != null && item.amount > 0) {
+                    val unitPart = item.unit?.takeIf { it.isNotBlank() }?.let { " $it" } ?: ""
+                    "${formatAmount(item.amount)}$unitPart "
+                } else {
+                    ""
+                }
+                val notePart = item.note?.trim()?.takeIf { it.isNotEmpty() }?.let { " ($it)" } ?: ""
+                appendLine("• $qty${item.displayName}$notePart")
+            }
+        }
+    }.trim()
 }

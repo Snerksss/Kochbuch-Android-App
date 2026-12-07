@@ -29,6 +29,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.Category
@@ -89,6 +90,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import com.snerksss.kochbuch.data.ApiException
 import com.snerksss.kochbuch.data.RecipeFilterQuery
 import com.snerksss.kochbuch.data.RecipePageDto
 import com.snerksss.kochbuch.data.RecipeSummaryDto
@@ -102,11 +104,13 @@ import com.snerksss.kochbuch.ui.components.SpinWheelDialog
 import com.snerksss.kochbuch.ui.components.StarRatingBar
 import com.snerksss.kochbuch.ui.theme.LocalIsDarkTheme
 import com.snerksss.kochbuch.ui.theme.difficultyBadgeColors
+import com.snerksss.kochbuch.util.RecipeSortOrder
 import com.snerksss.kochbuch.util.difficultyLabel
 import com.snerksss.kochbuch.util.formatAmount
 import com.snerksss.kochbuch.util.formatDuration
 import com.snerksss.kochbuch.util.parseHexColor
 import com.snerksss.kochbuch.util.searchAndSortCatalog
+import com.snerksss.kochbuch.util.sortRecipes
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -145,6 +149,8 @@ fun RecipesScreen(
     var loadingMore by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     var showPageSizeMenu by remember { mutableStateOf(false) }
+    var sortOrder by remember { mutableStateOf(RecipeSortOrder.DEFAULT) }
+    var showSortMenu by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
     val filter = RecipeFilterQuery(
@@ -189,8 +195,11 @@ fun RecipesScreen(
             totalCount = fresh.totalCount
             hasMore = fresh.hasMore
             appState.putCachedRecipePage(filter, pageSize, fresh)
+            appState.markOffline(false)
         } catch (e: Exception) {
-            if (cached == null) {
+            if (e is ApiException && e.statusCode == 0) {
+                appState.markOffline(true)
+            } else if (cached == null) {
                 error = e.message
             }
         } finally {
@@ -510,8 +519,13 @@ fun RecipesScreen(
                                 hasMore = fresh.hasMore
                                 appState.putCachedRecipePage(filter, pageSize, fresh)
                                 appState.refreshCatalog()
+                                appState.markOffline(false)
                             } catch (e: Exception) {
-                                error = e.message
+                                if (e is ApiException && e.statusCode == 0) {
+                                    appState.markOffline(true)
+                                } else {
+                                    error = e.message
+                                }
                             } finally {
                                 refreshing = false
                             }
@@ -551,6 +565,9 @@ fun RecipesScreen(
                             }
                         }
                     } else {
+                        val displayedRecipes = remember(recipes, sortOrder) {
+                            sortRecipes(recipes, sortOrder)
+                        }
                         LazyColumn(
                             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 96.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -571,50 +588,96 @@ fun RecipesScreen(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    Box {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier
-                                                .clickable { showPageSizeMenu = true }
-                                                .padding(vertical = 2.dp, horizontal = 4.dp)
-                                        ) {
-                                            Text(
-                                                text = "Pro Seite: ${appState.recipePageSize}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.primary,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                            Icon(
-                                                Icons.Default.KeyboardArrowDown,
-                                                contentDescription = "Seitengröße wählen",
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                        }
-                                        DropdownMenu(
-                                            expanded = showPageSizeMenu,
-                                            onDismissRequest = { showPageSizeMenu = false }
-                                        ) {
-                                            SessionStore.ALLOWED_PAGE_SIZES.forEach { sizeOption ->
-                                                DropdownMenuItem(
-                                                    text = {
-                                                        Text(
-                                                            text = "$sizeOption pro Seite",
-                                                            fontWeight = if (sizeOption == appState.recipePageSize) FontWeight.Bold else FontWeight.Normal
-                                                        )
-                                                    },
-                                                    onClick = {
-                                                        showPageSizeMenu = false
-                                                        appState.updateRecipePageSize(sizeOption)
-                                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Box {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier
+                                                    .clickable { showSortMenu = true }
+                                                    .padding(vertical = 2.dp, horizontal = 4.dp)
+                                            ) {
+                                                Icon(
+                                                    Icons.AutoMirrored.Filled.Sort,
+                                                    contentDescription = "Sortieren",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(15.dp)
                                                 )
+                                                Spacer(Modifier.width(3.dp))
+                                                Text(
+                                                    text = sortOrder.label,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                            DropdownMenu(
+                                                expanded = showSortMenu,
+                                                onDismissRequest = { showSortMenu = false }
+                                            ) {
+                                                RecipeSortOrder.entries.forEach { opt ->
+                                                    DropdownMenuItem(
+                                                        text = {
+                                                            Text(
+                                                                text = opt.label,
+                                                                fontWeight = if (opt == sortOrder) FontWeight.Bold else FontWeight.Normal
+                                                            )
+                                                        },
+                                                        onClick = {
+                                                            showSortMenu = false
+                                                            sortOrder = opt
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Box {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier
+                                                    .clickable { showPageSizeMenu = true }
+                                                    .padding(vertical = 2.dp, horizontal = 4.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Pro Seite: ${appState.recipePageSize}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                                Icon(
+                                                    Icons.Default.KeyboardArrowDown,
+                                                    contentDescription = "Seitengröße wählen",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            }
+                                            DropdownMenu(
+                                                expanded = showPageSizeMenu,
+                                                onDismissRequest = { showPageSizeMenu = false }
+                                            ) {
+                                                SessionStore.ALLOWED_PAGE_SIZES.forEach { sizeOption ->
+                                                    DropdownMenuItem(
+                                                        text = {
+                                                            Text(
+                                                                text = "$sizeOption pro Seite",
+                                                                fontWeight = if (sizeOption == appState.recipePageSize) FontWeight.Bold else FontWeight.Normal
+                                                            )
+                                                        },
+                                                        onClick = {
+                                                            showPageSizeMenu = false
+                                                            appState.updateRecipePageSize(sizeOption)
+                                                        }
+                                                    )
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
 
-                            items(recipes, key = { it.id }) { recipe ->
+                            items(displayedRecipes, key = { it.id }) { recipe ->
                                 RecipeCard(
                                     recipe = recipe,
                                     appState = appState,

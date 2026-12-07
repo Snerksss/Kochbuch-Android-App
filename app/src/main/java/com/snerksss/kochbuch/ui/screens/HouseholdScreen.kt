@@ -70,6 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import coil3.compose.AsyncImage
+import com.snerksss.kochbuch.data.ApiException
 import com.snerksss.kochbuch.data.HouseholdMemberDto
 import com.snerksss.kochbuch.data.ImportResultDto
 import com.snerksss.kochbuch.data.TrashedHouseholdDto
@@ -210,8 +211,13 @@ fun HouseholdScreen(
         if (active != null) {
             try {
                 members = appState.api.listMembers(active.id)
+                appState.markOffline(false)
             } catch (e: Exception) {
-                error = e.message
+                if (e is ApiException && e.statusCode == 0) {
+                    appState.markOffline(true)
+                } else {
+                    error = e.message
+                }
             }
         } else {
             members = emptyList()

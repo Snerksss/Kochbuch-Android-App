@@ -2,9 +2,47 @@ package com.snerksss.kochbuch.data
 
 import android.content.Context
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import java.io.File
+
+@Serializable
+data class PendingShoppingOp(
+    val itemId: String,
+    val opType: String, // "toggle" | "delete"
+    val isChecked: Boolean? = null,
+    val createdAtMs: Long = 0L
+)
+
+fun mergePendingShoppingOp(
+    existing: List<PendingShoppingOp>,
+    incoming: PendingShoppingOp
+): List<PendingShoppingOp> {
+    val filtered = existing.filterNot { it.itemId == incoming.itemId }
+    val priorForItem = existing.lastOrNull { it.itemId == incoming.itemId }
+    if (priorForItem?.opType == "delete" && incoming.opType == "toggle") {
+        // Already queued for deletion; ignore stale toggle
+        return existing
+    }
+    return filtered + incoming
+}
+
+fun applyPendingShoppingOps(
+    items: List<ShoppingListItemDto>,
+    ops: List<PendingShoppingOp>
+): List<ShoppingListItemDto> {
+    if (ops.isEmpty()) return items
+    val opByItem = ops.associateBy { it.itemId }
+    return items.mapNotNull { item ->
+        val op = opByItem[item.id] ?: return@mapNotNull item
+        when (op.opType) {
+            "delete" -> null
+            "toggle" -> item.copy(isChecked = op.isChecked ?: item.isChecked)
+            else -> item
+        }
+    }
+}
 
 class LocalCache(private val cacheDir: File) {
 
@@ -51,6 +89,18 @@ class LocalCache(private val cacheDir: File) {
             null
         }
     }
+
+    fun saveUser(user: UserDto) =
+        save("current_user", UserDto.serializer(), user)
+
+    fun loadUser(): UserDto? =
+        load("current_user", UserDto.serializer())
+
+    fun saveHouseholds(list: List<HouseholdDto>) =
+        save("households", ListSerializer(HouseholdDto.serializer()), list)
+
+    fun loadHouseholds(): List<HouseholdDto>? =
+        load("households", ListSerializer(HouseholdDto.serializer()))
 
     fun saveIngredientCategories(list: List<IngredientCategoryDto>) =
         save("ingredient_categories", ListSerializer(IngredientCategoryDto.serializer()), list)
@@ -100,6 +150,20 @@ class LocalCache(private val cacheDir: File) {
 
     fun loadShoppingList(householdId: String): ShoppingListResponseDto? =
         load("shopping_${sanitize(householdId)}", ShoppingListResponseDto.serializer())
+
+    fun savePendingShoppingOps(householdId: String, ops: List<PendingShoppingOp>) {
+        if (ops.isEmpty()) {
+            try {
+                File(cacheDir, "shopping_ops_${sanitize(householdId)}.json").delete()
+            } catch (_: Exception) {
+            }
+        } else {
+            save("shopping_ops_${sanitize(householdId)}", ListSerializer(PendingShoppingOp.serializer()), ops)
+        }
+    }
+
+    fun loadPendingShoppingOps(householdId: String): List<PendingShoppingOp> =
+        load("shopping_ops_${sanitize(householdId)}", ListSerializer(PendingShoppingOp.serializer())) ?: emptyList()
 
     fun totalSizeBytes(): Long = dirSizeBytes(cacheDir)
 

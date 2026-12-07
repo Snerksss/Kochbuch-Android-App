@@ -70,6 +70,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil3.compose.AsyncImage
+import com.snerksss.kochbuch.data.ApiException
 import com.snerksss.kochbuch.data.RegistrationKeyInfo
 import com.snerksss.kochbuch.ui.AppState
 import com.snerksss.kochbuch.ui.components.CompactTopBar
@@ -130,8 +131,13 @@ fun ProfileScreen(
         keyError = null
         try {
             registrationKeyInfo = appState.api.getRegistrationKey()
+            appState.markOffline(false)
         } catch (e: Exception) {
-            keyError = e.message ?: "Einmal-Key konnte nicht geladen werden"
+            if (e is ApiException && e.statusCode == 0) {
+                appState.markOffline(true)
+            } else {
+                keyError = e.message ?: "Einmal-Key konnte nicht geladen werden"
+            }
         } finally {
             keyLoading = false
         }

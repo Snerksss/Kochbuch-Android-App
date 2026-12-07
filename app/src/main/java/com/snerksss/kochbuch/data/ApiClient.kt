@@ -11,6 +11,7 @@ import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import com.snerksss.kochbuch.BuildConfig
 import com.snerksss.kochbuch.util.deriveWebBaseUrl
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -115,26 +116,30 @@ class ApiClient(
                 return all.sortedBy { if (it is Inet4Address) 0 else 1 }
             }
         })
-        .eventListenerFactory {
-            object : EventListener() {
-                private var startNs = 0L
-                private fun ms() = (System.nanoTime() - startNs) / 1_000_000
+        .apply {
+            if (BuildConfig.DEBUG) {
+                eventListenerFactory {
+                    object : EventListener() {
+                        private var startNs = 0L
+                        private fun ms() = (System.nanoTime() - startNs) / 1_000_000
 
-                override fun callStart(call: Call) {
-                    startNs = System.nanoTime()
-                    Log.d("KochbuchNet", "START ${call.request().method} ${call.request().url}")
-                }
-                override fun dnsEnd(call: Call, domainName: String, inetAddressList: List<InetAddress>) {
-                    Log.d("KochbuchNet", "DNS ${ms()}ms -> $inetAddressList")
-                }
-                override fun connectEnd(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy, protocol: Protocol?) {
-                    Log.d("KochbuchNet", "CONNECT ${ms()}ms ($protocol)")
-                }
-                override fun callEnd(call: Call) {
-                    Log.d("KochbuchNet", "END ${ms()}ms ${call.request().url}")
-                }
-                override fun callFailed(call: Call, ioe: IOException) {
-                    Log.e("KochbuchNet", "FAIL ${ms()}ms ${call.request().url}: ${ioe.message}")
+                        override fun callStart(call: Call) {
+                            startNs = System.nanoTime()
+                            Log.d("KochbuchNet", "START ${call.request().method} ${call.request().url}")
+                        }
+                        override fun dnsEnd(call: Call, domainName: String, inetAddressList: List<InetAddress>) {
+                            Log.d("KochbuchNet", "DNS ${ms()}ms -> $inetAddressList")
+                        }
+                        override fun connectEnd(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy, protocol: Protocol?) {
+                            Log.d("KochbuchNet", "CONNECT ${ms()}ms ($protocol)")
+                        }
+                        override fun callEnd(call: Call) {
+                            Log.d("KochbuchNet", "END ${ms()}ms ${call.request().url}")
+                        }
+                        override fun callFailed(call: Call, ioe: IOException) {
+                            Log.e("KochbuchNet", "FAIL ${ms()}ms ${call.request().url}: ${ioe.message}")
+                        }
+                    }
                 }
             }
         }

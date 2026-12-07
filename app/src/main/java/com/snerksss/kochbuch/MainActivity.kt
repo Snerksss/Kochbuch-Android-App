@@ -1,7 +1,11 @@
 package com.snerksss.kochbuch
 
+import android.content.Context
 import android.content.Intent
+import android.media.RingtoneManager
 import android.os.Bundle
+import android.os.VibrationEffect
+import android.os.VibratorManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -21,13 +25,19 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Alarm
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.RestaurantMenu
@@ -37,9 +47,11 @@ import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -58,14 +70,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import com.snerksss.kochbuch.data.ApiClient
-import com.snerksss.kochbuch.data.SessionStore
-import com.snerksss.kochbuch.ui.AppState
+import com.snerksss.kochbuch.ui.KochbuchViewModel
 import com.snerksss.kochbuch.ui.components.AnimatedStartupSplash
 import com.snerksss.kochbuch.ui.screens.AuthScreen
 import com.snerksss.kochbuch.ui.screens.HouseholdScreen
@@ -220,18 +231,38 @@ fun KochbuchApp(
     sharedToken: String? = null,
     onClearSharedToken: () -> Unit = {}
 ) {
-    val context = LocalContext.current.applicationContext
-    val scope = rememberCoroutineScope()
-    val appState = remember {
-        val store = SessionStore(context)
-        val api = ApiClient(context, store)
-        AppState(api, scope)
-    }
+    val context = LocalContext.current
+    val viewModel: KochbuchViewModel = viewModel()
+    val appState = viewModel.appState
 
     var splashMotionSettled by rememberSaveable { mutableStateOf(false) }
     var splashDone by rememberSaveable { mutableStateOf(false) }
     val showSplash = sharedToken == null && !splashDone
     val mountMainContent = sharedToken != null || splashMotionSettled
+
+    val finishedTimer = appState.timerManager.justFinished
+    LaunchedEffect(finishedTimer?.id) {
+        if (finishedTimer != null) {
+            try {
+                val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                vm?.defaultVibrator?.vibrate(
+                    VibrationEffect.createWaveform(longArrayOf(0, 350, 180, 350, 180, 500), -1)
+                )
+            } catch (_: Exception) {
+            }
+            try {
+                val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                val ringtone = RingtoneManager.getRingtone(context, uri)
+                ringtone?.play()
+                delay(3500)
+                if (ringtone?.isPlaying == true) {
+                    ringtone.stop()
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
 
     LaunchedEffect(splashMotionSettled, appState.authLoading, sharedToken) {
         if (sharedToken != null) {
@@ -338,6 +369,43 @@ fun KochbuchApp(
                                             }
                                         }
 
+                                        if (appState.isOffline) {
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 14.dp, vertical = 2.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        modifier = Modifier.weight(1f)
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Rounded.CloudOff,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                        Spacer(Modifier.width(8.dp))
+                                                        Text(
+                                                            text = "Offline – gespeicherte Daten",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                            maxLines = 1
+                                                        )
+                                                    }
+                                                    TextButton(onClick = { appState.retryConnection() }) {
+                                                        Text("Neu laden", style = MaterialTheme.typography.labelSmall)
+                                                    }
+                                                }
+                                            }
+                                        }
+
                                         KochbuchBottomBar(
                                             selectedIndex = pendingTab ?: pagerState.currentPage,
                                             shoppingUncheckedCount = appState.shoppingUncheckedCount,
@@ -390,6 +458,59 @@ fun KochbuchApp(
                     }
                 } else {
                     Box(modifier = Modifier.fillMaxSize())
+                }
+
+                if (finishedTimer != null && !showSplash) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        tonalElevation = 6.dp,
+                        shadowElevation = 6.dp,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .statusBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                            .fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Alarm,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Column {
+                                    Text(
+                                        text = "Timer abgelaufen!",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                    Text(
+                                        text = finishedTimer.label,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                            }
+                            IconButton(onClick = { appState.timerManager.acknowledgeFinished() }) {
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = "Schließen",
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
+                    }
                 }
 
                 AnimatedVisibility(

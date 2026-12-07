@@ -1,6 +1,8 @@
 package com.snerksss.kochbuch.ui.screens
 
+import android.content.Intent
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,12 +25,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ShoppingCart
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
@@ -43,9 +50,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -55,13 +65,19 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.snerksss.kochbuch.data.ApiException
 import com.snerksss.kochbuch.data.CreateShoppingListItemRequest
+import com.snerksss.kochbuch.data.PendingShoppingOp
 import com.snerksss.kochbuch.data.ShoppingListItemDto
+import com.snerksss.kochbuch.data.ShoppingListResponseDto
 import com.snerksss.kochbuch.data.UpdateShoppingListItemRequest
 import com.snerksss.kochbuch.ui.AppState
 import com.snerksss.kochbuch.ui.components.CompactTopBar
@@ -69,6 +85,7 @@ import com.snerksss.kochbuch.ui.components.ConfirmDialog
 import com.snerksss.kochbuch.ui.components.NewIngredientSheet
 import com.snerksss.kochbuch.ui.components.NoActiveHouseholdState
 import com.snerksss.kochbuch.util.formatAmount
+import com.snerksss.kochbuch.util.formatShoppingListAsText
 import com.snerksss.kochbuch.util.searchAndSortCatalog
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -80,6 +97,7 @@ fun ShoppingListScreen(
     onOpenHousehold: () -> Unit,
     bottomBar: @Composable () -> Unit = {}
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val active = appState.activeHousehold
 
@@ -97,6 +115,14 @@ fun ShoppingListScreen(
     var adding by remember { mutableStateOf(false) }
     var showNewIngSheet by remember { mutableStateOf(false) }
 
+    // Edit item dialog state
+    var editingItem by remember { mutableStateOf<ShoppingListItemDto?>(null) }
+    var editName by remember { mutableStateOf("") }
+    var editAmount by remember { mutableStateOf("") }
+    var editUnit by remember { mutableStateOf("") }
+    var editNote by remember { mutableStateOf("") }
+    var savingEdit by remember { mutableStateOf(false) }
+
     var showClearConfirm by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
 
@@ -109,6 +135,15 @@ fun ShoppingListScreen(
         }
     }
 
+    fun persistLocalSnapshot(updated: List<ShoppingListItemDto>) {
+        val snap = ShoppingListResponseDto(
+            items = updated,
+            uncheckedCount = updated.count { !it.isChecked },
+            checkedCount = updated.count { it.isChecked }
+        )
+        appState.putCachedShoppingList(snap)
+    }
+
     suspend fun reload(showSpinner: Boolean = false) {
         if (active == null) {
             items = emptyList()
@@ -118,11 +153,15 @@ fun ShoppingListScreen(
         if (showSpinner) loading = true
         error = null
         try {
+            appState.syncPendingShoppingOps()
             val resp = appState.api.getShoppingList()
             items = resp.items
             appState.putCachedShoppingList(resp)
+            appState.markOffline(false)
         } catch (e: Exception) {
-            if (items.isEmpty()) {
+            if (e is ApiException && e.statusCode == 0) {
+                appState.markOffline(true)
+            } else if (items.isEmpty()) {
                 error = e.message ?: "Einkaufsliste konnte nicht geladen werden"
             }
         } finally {
@@ -145,7 +184,7 @@ fun ShoppingListScreen(
         val previous = items
         val updated = items.map { if (it.id == item.id) it.copy(isChecked = nextChecked) else it }
         items = updated
-        appState.updateShoppingUncheckedCount(updated.count { !it.isChecked })
+        persistLocalSnapshot(updated)
 
         scope.launch {
             try {
@@ -153,19 +192,23 @@ fun ShoppingListScreen(
                     itemId = item.id,
                     request = UpdateShoppingListItemRequest(isChecked = nextChecked)
                 )
-                appState.getCachedShoppingList()?.let { prev ->
-                    appState.putCachedShoppingList(
-                        prev.copy(
-                            items = updated,
-                            uncheckedCount = updated.count { !it.isChecked },
-                            checkedCount = updated.count { it.isChecked }
+            } catch (e: Exception) {
+                val isNetworkError = e is ApiException && e.statusCode == 0
+                if (isNetworkError) {
+                    appState.markOffline(true)
+                    appState.enqueueShoppingOp(
+                        PendingShoppingOp(
+                            itemId = item.id,
+                            opType = "toggle",
+                            isChecked = nextChecked,
+                            createdAtMs = System.currentTimeMillis()
                         )
                     )
+                } else {
+                    items = previous
+                    persistLocalSnapshot(previous)
+                    error = e.message ?: "Status konnte nicht aktualisiert werden"
                 }
-            } catch (e: Exception) {
-                items = previous
-                appState.updateShoppingUncheckedCount(previous.count { !it.isChecked })
-                error = e.message ?: "Status konnte nicht aktualisiert werden"
             }
         }
     }
@@ -174,26 +217,37 @@ fun ShoppingListScreen(
         val previous = items
         val updated = items.filterNot { it.id == item.id }
         items = updated
-        appState.updateShoppingUncheckedCount(updated.count { !it.isChecked })
+        persistLocalSnapshot(updated)
 
         scope.launch {
             try {
                 appState.api.deleteShoppingListItem(item.id)
-                appState.getCachedShoppingList()?.let { prev ->
-                    appState.putCachedShoppingList(
-                        prev.copy(
-                            items = updated,
-                            uncheckedCount = updated.count { !it.isChecked },
-                            checkedCount = updated.count { it.isChecked }
+            } catch (e: Exception) {
+                val isNetworkError = e is ApiException && e.statusCode == 0
+                if (isNetworkError) {
+                    appState.markOffline(true)
+                    appState.enqueueShoppingOp(
+                        PendingShoppingOp(
+                            itemId = item.id,
+                            opType = "delete",
+                            createdAtMs = System.currentTimeMillis()
                         )
                     )
+                } else {
+                    items = previous
+                    persistLocalSnapshot(previous)
+                    error = e.message ?: "Artikel konnte nicht entfernt werden"
                 }
-            } catch (e: Exception) {
-                items = previous
-                appState.updateShoppingUncheckedCount(previous.count { !it.isChecked })
-                error = e.message ?: "Artikel konnte nicht entfernt werden"
             }
         }
+    }
+
+    fun openEdit(item: ShoppingListItemDto) {
+        editingItem = item
+        editName = item.displayName
+        editAmount = item.amount?.takeIf { it > 0 }?.let { formatAmount(it) } ?: ""
+        editUnit = item.unit.orEmpty()
+        editNote = item.note.orEmpty()
     }
 
     fun submitQuickAdd(overrideIngredientId: String? = selectedIngredientId) {
@@ -249,6 +303,21 @@ fun ShoppingListScreen(
                 title = { Text("Einkaufsliste", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 actions = {
                     if (active != null) {
+                        if (uncheckedItems.isNotEmpty()) {
+                            IconButton(
+                                onClick = {
+                                    val shareText = formatShoppingListAsText(items)
+                                    val intent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, shareText)
+                                    }
+                                    context.startActivity(Intent.createChooser(intent, "Einkaufsliste teilen"))
+                                },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(Icons.Default.Share, contentDescription = "Liste teilen", modifier = Modifier.size(20.dp))
+                            }
+                        }
                         if (checkedItems.isNotEmpty()) {
                             IconButton(
                                 onClick = {
@@ -318,6 +387,43 @@ fun ShoppingListScreen(
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    if (appState.pendingShoppingOpsCount > 0) {
+                        item(key = "pending_sync") {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.CloudUpload,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = "${appState.pendingShoppingOpsCount} lokale Änderung(en) warten auf Sync",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                                        )
+                                    }
+                                    TextButton(onClick = { scope.launch { reload() } }) {
+                                        Text("Sync", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     if (error != null) {
                         item(key = "error") {
                             Surface(
@@ -491,9 +597,10 @@ fun ShoppingListScreen(
                                 )
                             }
                             items(catItems, key = { it.id }) { item ->
-                                ShoppingItemRow(
+                                SwipeableShoppingItemRow(
                                     item = item,
                                     onToggle = { toggleChecked(item) },
+                                    onEdit = { openEdit(item) },
                                     onDelete = { deleteItem(item) }
                                 )
                             }
@@ -535,9 +642,10 @@ fun ShoppingListScreen(
                                 }
                             }
                             items(checkedItems, key = { it.id }) { item ->
-                                ShoppingItemRow(
+                                SwipeableShoppingItemRow(
                                     item = item,
                                     onToggle = { toggleChecked(item) },
+                                    onEdit = { openEdit(item) },
                                     onDelete = { deleteItem(item) }
                                 )
                             }
@@ -546,6 +654,96 @@ fun ShoppingListScreen(
                 }
             }
         }
+    }
+
+    // Edit Shopping Item Dialog
+    editingItem?.let { target ->
+        AlertDialog(
+            onDismissRequest = { if (!savingEdit) editingItem = null },
+            title = { Text("Artikel bearbeiten") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (target.ingredientId == null) {
+                        OutlinedTextField(
+                            value = editName,
+                            onValueChange = { editName = it },
+                            label = { Text("Bezeichnung") },
+                            singleLine = true,
+                            enabled = !savingEdit,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        Text(
+                            text = target.displayName,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = editAmount,
+                            onValueChange = { editAmount = it },
+                            label = { Text("Menge") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            enabled = !savingEdit,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = editUnit,
+                            onValueChange = { editUnit = it },
+                            label = { Text("Einheit") },
+                            singleLine = true,
+                            enabled = !savingEdit,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    OutlinedTextField(
+                        value = editNote,
+                        onValueChange = { editNote = it },
+                        label = { Text("Notiz") },
+                        singleLine = true,
+                        enabled = !savingEdit,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !savingEdit && (target.ingredientId != null || editName.isNotBlank()),
+                    onClick = {
+                        scope.launch {
+                            savingEdit = true
+                            error = null
+                            try {
+                                val parsedAmt = editAmount.replace(",", ".").toDoubleOrNull()?.takeIf { it > 0 }
+                                appState.api.updateShoppingListItem(
+                                    itemId = target.id,
+                                    request = UpdateShoppingListItemRequest(
+                                        customName = if (target.ingredientId == null) editName.trim() else null,
+                                        amount = parsedAmt,
+                                        unit = editUnit.trim().ifBlank { null },
+                                        note = editNote.trim().ifBlank { null }
+                                    )
+                                )
+                                editingItem = null
+                                reload()
+                            } catch (e: Exception) {
+                                error = e.message ?: "Artikel konnte nicht gespeichert werden"
+                            } finally {
+                                savingEdit = false
+                            }
+                        }
+                    }
+                ) { Text("Speichern") }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !savingEdit,
+                    onClick = { editingItem = null }
+                ) { Text("Abbrechen") }
+            }
+        )
     }
 
     if (showClearConfirm) {
@@ -596,10 +794,81 @@ fun ShoppingListScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SwipeableShoppingItemRow(
+    item: ShoppingListItemDto,
+    onToggle: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            when (value) {
+                SwipeToDismissBoxValue.StartToEnd -> {
+                    onToggle()
+                    false
+                }
+                SwipeToDismissBoxValue.EndToStart -> {
+                    onDelete()
+                    true
+                }
+                SwipeToDismissBoxValue.Settled -> false
+            }
+        }
+    )
+
+    SwipeToDismissBox(
+        state = dismissState,
+        backgroundContent = {
+            val dir = dismissState.dismissDirection
+            val bgColor = when (dir) {
+                SwipeToDismissBoxValue.StartToEnd -> MaterialTheme.colorScheme.primaryContainer
+                SwipeToDismissBoxValue.EndToStart -> MaterialTheme.colorScheme.errorContainer
+                else -> Color.Transparent
+            }
+            val align = when (dir) {
+                SwipeToDismissBoxValue.StartToEnd -> Alignment.CenterStart
+                else -> Alignment.CenterEnd
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(bgColor)
+                    .padding(horizontal = 20.dp),
+                contentAlignment = align
+            ) {
+                when (dir) {
+                    SwipeToDismissBoxValue.StartToEnd -> Icon(
+                        Icons.Default.Check,
+                        contentDescription = "Abhaken",
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    SwipeToDismissBoxValue.EndToStart -> Icon(
+                        Icons.Default.Delete,
+                        contentDescription = "Löschen",
+                        tint = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                    else -> Unit
+                }
+            }
+        }
+    ) {
+        ShoppingItemRow(
+            item = item,
+            onToggle = onToggle,
+            onEdit = onEdit,
+            onDelete = onDelete
+        )
+    }
+}
+
 @Composable
 private fun ShoppingItemRow(
     item: ShoppingListItemDto,
     onToggle: () -> Unit,
+    onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
     Surface(
@@ -670,7 +939,15 @@ private fun ShoppingItemRow(
                     )
                 }
             }
-            IconButton(onClick = onDelete) {
+            IconButton(onClick = onEdit, modifier = Modifier.size(34.dp)) {
+                Icon(
+                    Icons.Default.Edit,
+                    contentDescription = "Bearbeiten",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+            IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
                 Icon(
                     Icons.Default.Delete,
                     contentDescription = "Entfernen",
