@@ -40,7 +40,7 @@ import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LightMode
-import androidx.compose.material.icons.filled.Restaurant
+import androidx.compose.material.icons.filled.RestaurantMenu
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Badge
@@ -540,7 +540,7 @@ fun RecipesScreen(
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Icon(
-                                    Icons.Default.Restaurant,
+                                    Icons.Default.RestaurantMenu,
                                     contentDescription = null,
                                     modifier = Modifier.size(56.dp),
                                     tint = MaterialTheme.colorScheme.outline
@@ -1126,7 +1126,7 @@ private fun RecipeCard(
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                Icons.Default.Restaurant,
+                                Icons.Default.RestaurantMenu,
                                 contentDescription = null,
                                 modifier = Modifier.size(48.dp),
                                 tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
